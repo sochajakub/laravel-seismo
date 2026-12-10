@@ -6,9 +6,20 @@ namespace Verti\Seismo\Data;
 
 final readonly class SeismoConfig
 {
+    /** @var list<string> */
+    public const array DEFAULT_REDACT_HEADERS = [
+        'authorization',
+        'cookie',
+        'proxy-authorization',
+        'x-auth-token',
+        'x-xsrf-token',
+        'x-csrf-token',
+    ];
+
     /**
      * @param  list<string>  $scrubFields
      * @param  list<class-string<\Throwable>>  $dontReport
+     * @param  list<string>  $requestRedactHeaders
      */
     public function __construct(
         public bool $enabled,
@@ -40,6 +51,11 @@ final readonly class SeismoConfig
         public bool $breadcrumbsLogs,
         public array $scrubFields,
         public array $dontReport,
+        public bool $queryBindings = false,
+        public bool $requestHeaders = false,
+        public array $requestRedactHeaders = self::DEFAULT_REDACT_HEADERS,
+        public bool $includePreviousExceptions = false,
+        public int $maxPreviousExceptionDepth = 5,
     ) {}
 
     /**
@@ -52,6 +68,16 @@ final readonly class SeismoConfig
         $circuit = is_array($config['circuit_breaker'] ?? null) ? $config['circuit_breaker'] : [];
         $outbox = is_array($config['outbox'] ?? null) ? $config['outbox'] : [];
         $breadcrumbs = is_array($config['breadcrumbs'] ?? null) ? $config['breadcrumbs'] : [];
+        $privacy = is_array($config['privacy'] ?? null) ? $config['privacy'] : [];
+        $request = is_array($config['request'] ?? null) ? $config['request'] : [];
+        $exceptions = is_array($config['exceptions'] ?? null) ? $config['exceptions'] : [];
+
+        $redactHeaders = array_key_exists('redact_headers', $request) && is_array($request['redact_headers'])
+            ? array_values(array_filter(
+                $request['redact_headers'],
+                static fn (mixed $v): bool => is_string($v) && trim($v) !== '',
+            ))
+            : self::DEFAULT_REDACT_HEADERS;
 
         $serverTimezone = is_string($config['server_timezone'] ?? null) && $config['server_timezone'] !== ''
             ? $config['server_timezone']
@@ -109,6 +135,11 @@ final readonly class SeismoConfig
                 is_array($config['dont_report'] ?? null) ? $config['dont_report'] : [],
                 static fn (mixed $v): bool => is_string($v) && $v !== '',
             )),
+            queryBindings: (bool) ($privacy['query_bindings'] ?? false),
+            requestHeaders: (bool) ($request['headers'] ?? false),
+            requestRedactHeaders: $redactHeaders,
+            includePreviousExceptions: (bool) ($exceptions['include_previous'] ?? false),
+            maxPreviousExceptionDepth: max(1, (int) ($exceptions['max_previous_depth'] ?? 5)),
         );
     }
 

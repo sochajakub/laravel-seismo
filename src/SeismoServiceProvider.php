@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Verti\Seismo;
 
+use BackedEnum;
+use DateTimeInterface;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
@@ -19,6 +21,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
 use Monolog\Logger;
+use Stringable;
 use Throwable;
 use Verti\Seismo\Breadcrumbs\BreadcrumbBuffer;
 use Verti\Seismo\Collectors\EnvironmentCollector;
@@ -199,8 +202,11 @@ final class SeismoServiceProvider extends ServiceProvider
                     return;
                 }
 
-                // Record only the SQL template with placeholders; never interpolate bindings.
-                $container->make(BreadcrumbBuffer::class)->record('QUERY', $query->sql, $query->time);
+                $sql = (bool) $config->get('seismo.privacy.query_bindings', false) && $query->bindings !== []
+                    ? $this->formatQuerySql($query->sql, $query->bindings, $container->make(Scrubber::class))
+                    : $query->sql;
+
+                $container->make(BreadcrumbBuffer::class)->record('QUERY', $sql, $query->time);
             } catch (Throwable) {
                 // Never interfere with database queries.
             }
@@ -284,5 +290,81 @@ final class SeismoServiceProvider extends ServiceProvider
         }
 
         return str_starts_with($url, rtrim($endpoint, '/').'/api/v1/ingest');
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $bindings
+     */
+    private function formatQuerySql(string $sql, array $bindings, Scrubber $scrubber): string
+    {
+        if (array_is_list($bindings)) {
+            $index = 0;
+            $interpolated = preg_replace_callback(
+                '/\?/',
+                function () use ($bindings, &$index, $scrubber): string {
+                    if (! array_key_exists($index, $bindings)) {
+                        return '?';
+                    }
+
+                    return $this->formatBindingValue($bindings[$index++], $scrubber);
+                },
+                $sql,
+            );
+
+            return is_string($interpolated) ? $interpolated : $sql;
+        }
+
+        $named = [];
+
+        foreach ($bindings as $key => $value) {
+            $name = str_starts_with((string) $key, ':') ? (string) $key : ':'.$key;
+            $named[$name] = $value;
+        }
+
+        uksort($named, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+
+        $pattern = '/('.implode('|', array_map(
+            static fn (string $name): string => preg_quote($name, '/'),
+            array_keys($named),
+        )).')\b/';
+
+        $interpolated = preg_replace_callback(
+            $pattern,
+            fn (array $matches): string => $this->formatBindingValue($named[$matches[1]], $scrubber),
+            $sql,
+        );
+
+        return is_string($interpolated) ? $interpolated : $sql;
+    }
+
+    private function formatBindingValue(mixed $value, Scrubber $scrubber): string
+    {
+        if ($value instanceof BackedEnum) {
+            $value = $value->value;
+        }
+
+        if ($value === null) {
+            return 'NULL';
+        }
+
+        if (is_bool($value)) {
+            return $value ? 'true' : 'false';
+        }
+
+        if (is_int($value) || is_float($value)) {
+            return (string) $value;
+        }
+
+        if ($value instanceof DateTimeInterface) {
+            return "'".$value->format('Y-m-d H:i:s')."'";
+        }
+
+        if (is_string($value) || $value instanceof Stringable) {
+            $truncated = $scrubber->truncateString((string) $value, 256);
+
+            return "'".str_replace("'", "''", $truncated)."'";
+        }
+
+        return '[UNSERIALIZABLE]';
     }
 }

@@ -42,7 +42,7 @@ final class PayloadBuilder
         $breadcrumbs[] = new BreadcrumbItem(
             offsetMs: $this->breadcrumbs->currentOffsetMs(),
             type: 'THROW',
-            message: $this->formatThrowMessage($exception),
+            message: $this->formatThrowMessage($exception, $config->queryBindings),
             durationMs: null,
         );
 
@@ -56,7 +56,7 @@ final class PayloadBuilder
             host: $this->resolveHost(),
             environment: $this->environmentCollector->collect($config, $source, includePeakMemory: true),
             context: $this->scrubber->scrubArray($context, $config),
-            exception: $this->exceptionCollector->collect($exception),
+            exception: $this->exceptionCollector->collect($exception, $config),
             breadcrumbs: $breadcrumbs,
             request: $this->requestCollector->collect($config, $source),
         );
@@ -123,10 +123,10 @@ final class PayloadBuilder
         return is_string($host) && $host !== '' ? $host : 'unknown';
     }
 
-    private function formatThrowMessage(Throwable $exception): string
+    private function formatThrowMessage(Throwable $exception, bool $includeQueryBindings): string
     {
         $shortClass = class_basename($exception::class);
-        $message = trim(ExceptionCollector::sanitizeExceptionMessage($exception));
+        $message = trim(ExceptionCollector::sanitizeExceptionMessage($exception, $includeQueryBindings));
 
         if ($message === '') {
             return $shortClass;

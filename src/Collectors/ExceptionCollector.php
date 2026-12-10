@@ -8,6 +8,8 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\QueryException;
 use Throwable;
 use Verti\Seismo\Data\ExceptionData;
+use Verti\Seismo\Data\PreviousExceptionData;
+use Verti\Seismo\Data\SeismoConfig;
 use Verti\Seismo\Data\StackFrame;
 use Verti\Seismo\Support\Scrubber;
 
@@ -26,7 +28,7 @@ final class ExceptionCollector
         private readonly Scrubber $scrubber,
     ) {}
 
-    public function collect(Throwable $exception): ExceptionData
+    public function collect(Throwable $exception, ?SeismoConfig $config = null): ExceptionData
     {
         $basePath = rtrim($this->app->basePath(), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR;
         $rawFile = $exception->getFile();
@@ -70,20 +72,67 @@ final class ExceptionCollector
             );
         }
 
+        $includeQueryBindings = $config?->queryBindings ?? false;
+        $previous = ($config?->includePreviousExceptions ?? false)
+            ? $this->collectPreviousChain($exception, $basePath, $includeQueryBindings, $config->maxPreviousExceptionDepth)
+            : [];
+
         return new ExceptionData(
             class: $exception::class,
-            message: $this->scrubber->truncateString(self::sanitizeExceptionMessage($exception), self::MAX_MESSAGE_BYTES),
+            message: $this->scrubber->truncateString(
+                self::sanitizeExceptionMessage($exception, $includeQueryBindings),
+                self::MAX_MESSAGE_BYTES,
+            ),
             code: is_int($exception->getCode()) ? $exception->getCode() : (int) $exception->getCode(),
             file: $relFile,
             line: $line,
             frames: $frames,
+            previous: $previous,
         );
     }
 
-    public static function sanitizeExceptionMessage(Throwable $exception): string
+    /**
+     * @return list<PreviousExceptionData>
+     */
+    private function collectPreviousChain(
+        Throwable $exception,
+        string $basePath,
+        bool $includeQueryBindings,
+        int $maxDepth,
+    ): array {
+        $chain = [];
+        $seen = [spl_object_id($exception) => true];
+        $current = $exception->getPrevious();
+
+        while ($current !== null && count($chain) < $maxDepth) {
+            $id = spl_object_id($current);
+
+            if (isset($seen[$id])) {
+                break;
+            }
+
+            $seen[$id] = true;
+
+            $chain[] = new PreviousExceptionData(
+                class: $current::class,
+                message: $this->scrubber->truncateString(
+                    self::sanitizeExceptionMessage($current, $includeQueryBindings),
+                    self::MAX_MESSAGE_BYTES,
+                ),
+                code: is_int($current->getCode()) ? $current->getCode() : (int) $current->getCode(),
+                file: $this->relativizePath($current->getFile(), $basePath),
+                line: $current->getLine(),
+            );
+
+            $current = $current->getPrevious();
+        }
+
+        return $chain;
+    }
+
+    public static function sanitizeExceptionMessage(Throwable $exception, bool $includeQueryBindings = false): string
     {
-        // QueryException::getMessage() interpolates bound values; keep only the PDO error and SQL template.
-        if ($exception instanceof QueryException) {
+        if (! $includeQueryBindings && $exception instanceof QueryException) {
             $pdoMessage = $exception->getPrevious()?->getMessage() ?? 'Database query failed';
 
             return sprintf('%s (SQL: %s)', $pdoMessage, $exception->getSql());

@@ -8,6 +8,8 @@ use Verti\Seismo\Data\BreadcrumbItem;
 
 final class BreadcrumbBuffer
 {
+    private const int MAX_MESSAGE_BYTES = 1024;
+
     /** @var list<BreadcrumbItem> */
     private array $items = [];
 
@@ -32,6 +34,10 @@ final class BreadcrumbBuffer
 
     public function record(string $type, string $message, ?float $durationMs = null): void
     {
+        if (strlen($message) > self::MAX_MESSAGE_BYTES) {
+            $message = mb_strcut($message, 0, self::MAX_MESSAGE_BYTES, 'UTF-8').'... [TRUNCATED]';
+        }
+
         $this->items[] = new BreadcrumbItem(
             offsetMs: $this->currentOffsetMs(),
             type: strtoupper($type),

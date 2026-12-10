@@ -8,6 +8,7 @@ use Illuminate\Contracts\Foundation\Application;
 use Throwable;
 use Verti\Seismo\Data\ExceptionData;
 use Verti\Seismo\Data\StackFrame;
+use Verti\Seismo\Support\Scrubber;
 
 final class ExceptionCollector
 {
@@ -15,8 +16,13 @@ final class ExceptionCollector
 
     private const int SNIPPET_RADIUS = 4;
 
+    private const int MAX_MESSAGE_BYTES = 4096;
+
+    private const int MAX_SNIPPET_LINE_BYTES = 512;
+
     public function __construct(
         private readonly Application $app,
+        private readonly Scrubber $scrubber,
     ) {}
 
     public function collect(Throwable $exception): ExceptionData
@@ -65,7 +71,7 @@ final class ExceptionCollector
 
         return new ExceptionData(
             class: $exception::class,
-            message: $exception->getMessage(),
+            message: $this->scrubber->truncateString($exception->getMessage(), self::MAX_MESSAGE_BYTES),
             code: is_int($exception->getCode()) ? $exception->getCode() : (int) $exception->getCode(),
             file: $relFile,
             line: $line,
@@ -126,7 +132,7 @@ final class ExceptionCollector
         $snippet = [];
 
         for ($i = $start; $i <= $end; $i++) {
-            $snippet[(string) $i] = $lines[$i - 1];
+            $snippet[(string) $i] = $this->scrubber->truncateString($lines[$i - 1], self::MAX_SNIPPET_LINE_BYTES);
         }
 
         return $snippet !== [] ? $snippet : null;

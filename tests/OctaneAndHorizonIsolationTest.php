@@ -10,11 +10,16 @@ use Illuminate\Http\Request;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Events\Looping;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
+use Symfony\Component\ErrorHandler\Error\FatalError;
 use Verti\Seismo\Breadcrumbs\BreadcrumbBuffer;
+use Verti\Seismo\Context\ContextTracker;
 use Verti\Seismo\Facades\Seismo;
+use Verti\Seismo\SeismoClient;
 
 final class OctaneAndHorizonIsolationTest extends TestCase
 {
@@ -155,5 +160,117 @@ final class OctaneAndHorizonIsolationTest extends TestCase
             Event::dispatch('Laravel\Octane\Events\RequestTerminated');
             Container::setInstance($baseApp);
         }
+    }
+
+    public function test_octane_scoped_sandboxes_deliver_on_first_request_and_isolate_db_breadcrumbs(): void
+    {
+        Http::fake([
+            'https://seismo.example.com/api/v1/ingest' => Http::response([], 202),
+        ]);
+
+        $baseApp = $this->app;
+
+        // Sandbox #1
+        $sandbox1 = clone $baseApp;
+        $sandbox1->forgetScopedInstances();
+
+        try {
+            Container::setInstance($sandbox1);
+            $sandbox1->instance('request', Request::create('/api/v1/first', 'POST', ['step' => 1]));
+
+            Event::dispatch('Laravel\Octane\Events\RequestReceived');
+            DB::select('select 1 as first_query');
+            $sandbox1->make(SeismoClient::class)->report(new RuntimeException('First sandbox error'));
+
+            $this->assertCount(0, Http::recorded());
+            $sandbox1->terminate();
+
+            // Must deliver immediately on sandbox1->terminate(), not wait for request #2.
+            $this->assertCount(1, Http::recorded());
+
+            // Sandbox #2
+            $sandbox2 = clone $baseApp;
+            $sandbox2->forgetScopedInstances();
+            Container::setInstance($sandbox2);
+            $sandbox2->instance('request', Request::create('/api/v1/second', 'POST', ['step' => 2]));
+
+            Event::dispatch('Laravel\Octane\Events\RequestReceived');
+            DB::select('select 2 as second_query');
+            $sandbox2->make(SeismoClient::class)->report(new RuntimeException('Second sandbox error'));
+            $sandbox2->terminate();
+
+            $this->assertCount(2, Http::recorded());
+
+            $firstBody = json_decode(Http::recorded()[0][0]->body(), true, 512, JSON_THROW_ON_ERROR);
+            $secondBody = json_decode(Http::recorded()[1][0]->body(), true, 512, JSON_THROW_ON_ERROR);
+
+            $this->assertSame('/api/v1/first', $firstBody['request']['endpoint']);
+            $this->assertSame('/api/v1/second', $secondBody['request']['endpoint']);
+
+            $firstQueries = array_column($firstBody['breadcrumbs'], 'message');
+            $secondQueries = array_column($secondBody['breadcrumbs'], 'message');
+
+            $this->assertContains('select 1 as first_query', $firstQueries);
+            $this->assertNotContains('select 2 as second_query', $firstQueries);
+            $this->assertContains('select 2 as second_query', $secondQueries);
+            $this->assertNotContains('select 1 as first_query', $secondQueries);
+        } finally {
+            Container::setInstance($baseApp);
+        }
+    }
+
+    public function test_job_failed_preserves_queue_source_and_breadcrumbs_for_report_then_resets_on_looping(): void
+    {
+        Http::fake([
+            'https://seismo.example.com/api/v1/ingest' => Http::response([], 202),
+        ]);
+
+        $job = $this->createStub(Job::class);
+        $exception = new RuntimeException('Final attempt failed');
+
+        // Exact Laravel Worker order: JobProcessing -> work -> JobFailed (in Job::fail) -> report($e) -> Looping
+        Event::dispatch(new JobProcessing('redis', $job));
+        Seismo::addBreadcrumb('LOG', 'Inside failing job');
+        Event::dispatch(new JobFailed('redis', $job, $exception));
+
+        Seismo::report($exception);
+
+        $this->assertCount(1, Http::recorded());
+        $body = json_decode(Http::recorded()[0][0]->body(), true, 512, JSON_THROW_ON_ERROR);
+
+        $this->assertSame('QUEUE', $body['source']);
+        $this->assertContains('Inside failing job', array_column($body['breadcrumbs'], 'message'));
+
+        Event::dispatch(new Looping('redis', 'default'));
+
+        $this->assertSame('CLI', $this->app->make(ContextTracker::class)->detectSource($this->app));
+        $this->assertSame(0, $this->app->make(BreadcrumbBuffer::class)->count());
+    }
+
+    public function test_fatal_error_in_http_request_is_delivered_immediately_without_terminating(): void
+    {
+        Http::fake([
+            'https://seismo.example.com/api/v1/ingest' => Http::response([], 202),
+        ]);
+
+        Event::dispatch('Laravel\Octane\Events\RequestReceived');
+
+        $fatal = new FatalError('Allowed memory size exhausted', 0, [
+            'type' => E_ERROR,
+            'message' => 'Allowed memory size exhausted',
+            'file' => __FILE__,
+            'line' => __LINE__,
+        ]);
+
+        Seismo::report($fatal);
+
+        // FatalError runs during handleShutdown() without terminate(), so it must deliver right away.
+        $this->assertCount(1, Http::recorded());
+
+        $body = json_decode(Http::recorded()[0][0]->body(), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame('HTTP', $body['source']);
+        $this->assertSame(FatalError::class, $body['exception']['class']);
+
+        Event::dispatch('Laravel\Octane\Events\RequestTerminated');
     }
 }

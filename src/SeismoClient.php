@@ -8,6 +8,7 @@ use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\Facades\Log;
+use Symfony\Component\ErrorHandler\Error\FatalError;
 use Throwable;
 use Verti\Seismo\Breadcrumbs\BreadcrumbBuffer;
 use Verti\Seismo\Collectors\PayloadBuilder;
@@ -45,7 +46,8 @@ final class SeismoClient
 
             $payload = $this->payloadBuilder->buildExceptionPayload($exception, $context, $config);
 
-            $this->dispatch($payload, $config);
+            // FatalError (OOM / max execution time) runs in handleShutdown() without terminate().
+            $this->dispatch($payload, $config, immediate: $exception instanceof FatalError);
         } catch (Throwable $internal) {
             $this->logInternalWarning('Failed to report exception to Seismo: '.$internal->getMessage());
         }
@@ -180,11 +182,10 @@ final class SeismoClient
         }
     }
 
-    private function dispatch(EventPayload $payload, SeismoConfig $config): void
+    private function dispatch(EventPayload $payload, SeismoConfig $config, bool $immediate = false): void
     {
-        // HTTP delivers after the response is sent; QUEUE/CLI deliver immediately because
-        // terminating() does not run between jobs in long-lived workers.
-        if ($payload->source === 'HTTP') {
+        // HTTP delivers after the response is sent; QUEUE/CLI and FatalError deliver immediately.
+        if (! $immediate && $payload->source === 'HTTP') {
             $delivered = false;
             // Resolve active container so Octane's per-request $sandbox runs terminating().
             $container = Container::getInstance();

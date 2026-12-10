@@ -4,14 +4,16 @@ declare(strict_types=1);
 
 namespace Verti\Seismo;
 
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\ResponseReceived;
 use Illuminate\Log\Events\MessageLogged;
-use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Events\Looping;
 use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -37,23 +39,25 @@ final class SeismoServiceProvider extends ServiceProvider
     {
         $this->mergeConfigFrom(__DIR__.'/../config/seismo.php', 'seismo');
 
-        $this->app->singleton(ContextTracker::class);
         $this->app->singleton(Scrubber::class);
+        $this->app->singleton(EnvironmentCollector::class);
+        $this->app->singleton(ExceptionCollector::class);
+        $this->app->singleton(CircuitBreaker::class);
+        $this->app->singleton(OutboxRepository::class);
+        $this->app->singleton(SeismoHttpClient::class);
 
-        $this->app->singleton(BreadcrumbBuffer::class, function ($app): BreadcrumbBuffer {
+        // Request/job-scoped services ensure Octane's cloned $sandbox never shares mutable state.
+        $this->app->scoped(ContextTracker::class);
+
+        $this->app->scoped(BreadcrumbBuffer::class, function ($app): BreadcrumbBuffer {
             $maxItems = (int) $app['config']->get('seismo.breadcrumbs.max_items', 30);
 
             return new BreadcrumbBuffer($maxItems);
         });
 
-        $this->app->singleton(EnvironmentCollector::class);
-        $this->app->singleton(ExceptionCollector::class);
-        $this->app->singleton(RequestCollector::class);
-        $this->app->singleton(PayloadBuilder::class);
-        $this->app->singleton(CircuitBreaker::class);
-        $this->app->singleton(OutboxRepository::class);
-        $this->app->singleton(SeismoHttpClient::class);
-        $this->app->singleton(SeismoClient::class);
+        $this->app->scoped(RequestCollector::class);
+        $this->app->scoped(PayloadBuilder::class);
+        $this->app->scoped(SeismoClient::class);
     }
 
     public function boot(): void
@@ -93,7 +97,7 @@ final class SeismoServiceProvider extends ServiceProvider
     {
         Log::extend('seismo', function ($app, array $config): Logger {
             $handler = new SeismoLogHandler(
-                client: $app->make(SeismoClient::class),
+                fallbackClient: $app->make(SeismoClient::class),
                 level: $config['level'] ?? 'info',
             );
 
@@ -107,29 +111,37 @@ final class SeismoServiceProvider extends ServiceProvider
         $events = $this->app->make(Dispatcher::class);
 
         // Listen by class name so laravel/octane stays an optional dependency.
+        // Always resolve from Container::getInstance() so Octane's cloned $sandbox is targeted.
         $events->listen('Laravel\Octane\Events\RequestReceived', function (): void {
-            $this->app->make(BreadcrumbBuffer::class)->reset();
-            $this->app->make(ContextTracker::class)->enterHttpRequest();
+            $container = Container::getInstance();
+            $container->make(BreadcrumbBuffer::class)->reset();
+            $container->make(ContextTracker::class)->enterHttpRequest();
         });
 
         $events->listen('Laravel\Octane\Events\RequestTerminated', function (): void {
-            $this->app->make(BreadcrumbBuffer::class)->reset();
-            $this->app->make(ContextTracker::class)->leaveHttpRequest();
+            $container = Container::getInstance();
+            $container->make(BreadcrumbBuffer::class)->reset();
+            $container->make(ContextTracker::class)->leaveHttpRequest();
         });
 
         $events->listen(JobProcessing::class, function (): void {
-            $this->app->make(BreadcrumbBuffer::class)->reset();
-            $this->app->make(ContextTracker::class)->enterQueueJob();
+            $container = Container::getInstance();
+            $container->make(BreadcrumbBuffer::class)->reset();
+            $container->make(ContextTracker::class)->enterQueueJob();
         });
 
         $events->listen(JobProcessed::class, function (): void {
-            $this->app->make(BreadcrumbBuffer::class)->reset();
-            $this->app->make(ContextTracker::class)->leaveQueueJob();
+            $container = Container::getInstance();
+            $container->make(BreadcrumbBuffer::class)->reset();
+            $container->make(ContextTracker::class)->leaveQueueJob();
         });
 
-        $events->listen(JobFailed::class, function (): void {
-            $this->app->make(BreadcrumbBuffer::class)->reset();
-            $this->app->make(ContextTracker::class)->leaveQueueJob();
+        // Do NOT reset on JobFailed: Laravel dispatches JobFailed inside Job::fail()
+        // before Worker::runJob() calls Handler::report($e). Reset on Looping instead.
+        $events->listen(Looping::class, function (): void {
+            $container = Container::getInstance();
+            $container->make(BreadcrumbBuffer::class)->reset();
+            $container->make(ContextTracker::class)->leaveQueueJob();
         });
     }
 
@@ -139,31 +151,34 @@ final class SeismoServiceProvider extends ServiceProvider
         $events = $this->app->make(Dispatcher::class);
 
         $events->listen(RouteMatched::class, function (RouteMatched $event): void {
-            $tracker = $this->app->make(ContextTracker::class);
+            $container = Container::getInstance();
+            $tracker = $container->make(ContextTracker::class);
 
             if (! $tracker->isInQueueJob()) {
                 $tracker->enterHttpRequest();
             }
 
-            if (! (bool) $this->app['config']->get('seismo.breadcrumbs.enabled', true)) {
+            if (! (bool) $container->make('config')->get('seismo.breadcrumbs.enabled', true)) {
                 return;
             }
 
             $method = strtoupper($event->request->method());
             $path = '/'.ltrim($event->request->path(), '/');
 
-            $this->app->make(BreadcrumbBuffer::class)->record('ROUTE', sprintf('%s %s', $method, $path));
+            $container->make(BreadcrumbBuffer::class)->record('ROUTE', sprintf('%s %s', $method, $path));
         });
 
         DB::listen(function (QueryExecuted $query): void {
             try {
-                $config = $this->app['config'];
+                $container = Container::getInstance();
+                $config = $container->make('config');
 
                 if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.queries', true)) {
                     return;
                 }
 
-                $source = $this->app->make(ContextTracker::class)->detectSource($this->app);
+                $app = $container instanceof Application ? $container : $this->app;
+                $source = $container->make(ContextTracker::class)->detectSource($app);
 
                 if ($source === 'CLI' && ! (bool) $config->get('seismo.breadcrumbs.queries_in_cli', false)) {
                     return;
@@ -176,7 +191,7 @@ final class SeismoServiceProvider extends ServiceProvider
                 }
 
                 // Record only the SQL template with placeholders; never interpolate bindings.
-                $this->app->make(BreadcrumbBuffer::class)->record('QUERY', $query->sql, $query->time);
+                $container->make(BreadcrumbBuffer::class)->record('QUERY', $query->sql, $query->time);
             } catch (Throwable) {
                 // Never interfere with database queries.
             }
@@ -184,7 +199,8 @@ final class SeismoServiceProvider extends ServiceProvider
 
         $events->listen(ResponseReceived::class, function (ResponseReceived $event): void {
             try {
-                $config = $this->app['config'];
+                $container = Container::getInstance();
+                $config = $container->make('config');
 
                 if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.http_client', true)) {
                     return;
@@ -196,11 +212,11 @@ final class SeismoServiceProvider extends ServiceProvider
                     return;
                 }
 
-                $cleanUrl = $this->app->make(Scrubber::class)->stripQueryString($url);
+                $cleanUrl = $container->make(Scrubber::class)->stripQueryString($url);
                 $method = strtoupper($event->request->method());
                 $status = $event->response->status();
 
-                $this->app->make(BreadcrumbBuffer::class)->record('HTTP', sprintf('%s %s -> %d', $method, $cleanUrl, $status));
+                $container->make(BreadcrumbBuffer::class)->record('HTTP', sprintf('%s %s -> %d', $method, $cleanUrl, $status));
             } catch (Throwable) {
                 // Never interfere with outgoing HTTP calls.
             }
@@ -208,7 +224,8 @@ final class SeismoServiceProvider extends ServiceProvider
 
         $events->listen(ConnectionFailed::class, function (ConnectionFailed $event): void {
             try {
-                $config = $this->app['config'];
+                $container = Container::getInstance();
+                $config = $container->make('config');
 
                 if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.http_client', true)) {
                     return;
@@ -220,10 +237,10 @@ final class SeismoServiceProvider extends ServiceProvider
                     return;
                 }
 
-                $cleanUrl = $this->app->make(Scrubber::class)->stripQueryString($url);
+                $cleanUrl = $container->make(Scrubber::class)->stripQueryString($url);
                 $method = strtoupper($event->request->method());
 
-                $this->app->make(BreadcrumbBuffer::class)->record('HTTP', sprintf('%s %s -> CONNECTION_FAILED', $method, $cleanUrl));
+                $container->make(BreadcrumbBuffer::class)->record('HTTP', sprintf('%s %s -> CONNECTION_FAILED', $method, $cleanUrl));
             } catch (Throwable) {
                 // Never interfere with outgoing HTTP calls.
             }
@@ -231,18 +248,20 @@ final class SeismoServiceProvider extends ServiceProvider
 
         $events->listen(MessageLogged::class, function (MessageLogged $event): void {
             try {
-                if ($this->app->make(SeismoClient::class)->isLoggingInternal()) {
+                $container = Container::getInstance();
+
+                if ($container->make(SeismoClient::class)->isLoggingInternal()) {
                     return;
                 }
 
-                $config = $this->app['config'];
+                $config = $container->make('config');
 
                 if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.logs', true)) {
                     return;
                 }
 
-                $message = $this->app->make(Scrubber::class)->truncateString($event->message, 256);
-                $this->app->make(BreadcrumbBuffer::class)->record('LOG', sprintf('[%s] %s', strtoupper($event->level), $message));
+                $message = $container->make(Scrubber::class)->truncateString($event->message, 256);
+                $container->make(BreadcrumbBuffer::class)->record('LOG', sprintf('[%s] %s', strtoupper($event->level), $message));
             } catch (Throwable) {
                 // Never interfere with logging.
             }

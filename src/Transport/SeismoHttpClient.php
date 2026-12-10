@@ -26,12 +26,64 @@ final class SeismoHttpClient
     public function sendSingle(EventPayload $payload, SeismoConfig $config): DeliveryResult
     {
         try {
-            $json = $payload->toJson();
+            $json = $this->encodeWithinSingleLimit($payload);
         } catch (Throwable $e) {
             return DeliveryResult::permanent(400, $e->getMessage());
         }
 
         return $this->sendRawSingle($json, $config, $config->timeout);
+    }
+
+    private function encodeWithinSingleLimit(EventPayload $payload): string
+    {
+        $json = $payload->toJson();
+
+        if (strlen($json) <= self::MAX_SINGLE_BYTES) {
+            return $json;
+        }
+
+        $data = $payload->toArray();
+        $flags = JSON_THROW_ON_ERROR
+            | JSON_UNESCAPED_SLASHES
+            | JSON_UNESCAPED_UNICODE
+            | JSON_PRESERVE_ZERO_FRACTION
+            | JSON_INVALID_UTF8_SUBSTITUTE;
+
+        // Progressive shedding so oversized context/snippets never drop the core exception.
+        if (isset($data['exception']['frames']) && is_array($data['exception']['frames'])) {
+            foreach ($data['exception']['frames'] as &$frame) {
+                unset($frame['code_snippet']);
+            }
+            unset($frame);
+
+            $json = json_encode($data, $flags);
+
+            if (strlen($json) <= self::MAX_SINGLE_BYTES) {
+                return $json;
+            }
+        }
+
+        if (isset($data['request']['payload'])) {
+            $data['request']['payload'] = ['_truncated' => true];
+            $json = json_encode($data, $flags);
+
+            if (strlen($json) <= self::MAX_SINGLE_BYTES) {
+                return $json;
+            }
+        }
+
+        if (isset($data['breadcrumbs']) && is_array($data['breadcrumbs'])) {
+            $data['breadcrumbs'] = array_slice($data['breadcrumbs'], -5);
+            $json = json_encode($data, $flags);
+
+            if (strlen($json) <= self::MAX_SINGLE_BYTES) {
+                return $json;
+            }
+        }
+
+        $data['context'] = ['_truncated' => true];
+
+        return json_encode($data, $flags);
     }
 
     public function sendRawSingle(string $jsonPayload, SeismoConfig $config, ?float $timeout = null): DeliveryResult

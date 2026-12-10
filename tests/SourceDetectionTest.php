@@ -8,6 +8,7 @@ use Illuminate\Contracts\Queue\Job;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Events\Looping;
 use Illuminate\Support\Facades\Event;
 use RuntimeException;
 use Verti\Seismo\Context\ContextTracker;
@@ -30,10 +31,13 @@ final class SourceDetectionTest extends TestCase
         Event::dispatch(new JobProcessed('redis', $job));
         $this->assertSame('CLI', $tracker->detectSource($this->app));
 
-        // During JobProcessing -> QUEUE, after JobFailed -> back to CLI
+        // JobFailed fires before Worker::runJob() calls report(), so source must stay QUEUE
+        // until Looping (or the next JobProcessing) resets it.
         Event::dispatch(new JobProcessing('redis', $job));
         $this->assertSame('QUEUE', $tracker->detectSource($this->app));
         Event::dispatch(new JobFailed('redis', $job, new RuntimeException('boom')));
+        $this->assertSame('QUEUE', $tracker->detectSource($this->app));
+        Event::dispatch(new Looping('redis', 'default'));
         $this->assertSame('CLI', $tracker->detectSource($this->app));
 
         // During Octane HTTP request -> HTTP, after RequestTerminated -> back to CLI

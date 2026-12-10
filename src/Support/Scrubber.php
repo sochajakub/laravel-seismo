@@ -152,7 +152,8 @@ final class Scrubber
      */
     private function enforcePayloadSizeLimit(array $data): array
     {
-        $encoded = json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE;
+        $encoded = json_encode($data, $flags);
 
         if ($encoded !== false && strlen($encoded) <= self::MAX_PAYLOAD_BYTES) {
             return $data;
@@ -162,7 +163,7 @@ final class Scrubber
         $currentSize = 2;
 
         foreach ($data as $key => $value) {
-            $entryEncoded = json_encode([$key => $value], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $entryEncoded = json_encode([$key => $value], $flags);
 
             if ($entryEncoded === false) {
                 continue;

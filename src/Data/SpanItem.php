@@ -1,0 +1,40 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Verti\Seismo\Data;
+
+final readonly class SpanItem
+{
+    public function __construct(
+        public string $type,
+        public float $offsetMs,
+        public float $durationMs,
+        public string $label,
+        public ?string $result = null,
+        public ?int $status = null,
+    ) {}
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function toArray(): array
+    {
+        $data = [
+            'type' => $this->type,
+            'offset_ms' => round(max(0.0, $this->offsetMs), 2),
+            'duration_ms' => round(max(0.0, $this->durationMs), 2),
+            'label' => $this->label,
+        ];
+
+        if ($this->type === 'CACHE' && $this->result !== null) {
+            $data['result'] = $this->result;
+        }
+
+        if ($this->type === 'HTTP' && $this->status !== null) {
+            $data['status'] = $this->status;
+        }
+
+        return $data;
+    }
+}

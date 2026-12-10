@@ -1,0 +1,263 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Verti\Seismo\Telemetry;
+
+use Verti\Seismo\Data\SpanItem;
+use Verti\Seismo\Data\TelemetryTotals;
+
+final class TelemetrySession
+{
+    public int $dbCount = 0;
+
+    public float $dbMs = 0.0;
+
+    public int $cacheHits = 0;
+
+    public int $cacheMisses = 0;
+
+    public int $cacheWrites = 0;
+
+    public float $cacheMs = 0.0;
+
+    public int $httpCount = 0;
+
+    public float $httpMs = 0.0;
+
+    /** @var list<SpanItem> */
+    private array $spans = [];
+
+    /** @var array<string, list<float>> */
+    private array $pendingCache = [];
+
+    /** @var array<int, float> */
+    private array $pendingHttp = [];
+
+    /** @var array<int, float> */
+    private array $pendingMail = [];
+
+    public function __construct(
+        public float $startedAt,
+        private readonly int $maxSpans,
+        public readonly ?string $command = null,
+        public readonly ?string $line = null,
+        public readonly bool $ignored = false,
+    ) {}
+
+    public function recordQuery(string $sql, float $durationMs): void
+    {
+        if ($this->ignored) {
+            return;
+        }
+
+        $duration = max(0.0, $durationMs);
+        $this->dbCount++;
+        $this->dbMs += $duration;
+
+        $offsetMs = max(0.0, ((microtime(true) - $this->startedAt) * 1000.0) - $duration);
+        $this->appendSpan(new SpanItem(
+            type: 'QUERY',
+            offsetMs: $offsetMs,
+            durationMs: $duration,
+            label: $sql,
+        ));
+    }
+
+    public function startCacheOperation(string $op, string $key, ?string $storeName = null): void
+    {
+        if ($this->ignored) {
+            return;
+        }
+
+        $bucket = $this->cacheBucket($op, $key, $storeName);
+        $this->pendingCache[$bucket][] = microtime(true);
+    }
+
+    public function finishCacheOperation(string $op, string $result, string $key, ?string $storeName = null): void
+    {
+        if ($this->ignored) {
+            return;
+        }
+
+        $now = microtime(true);
+        $start = $this->popCacheStart($op, $key, $storeName);
+        $durationMs = $start !== null ? max(0.0, ($now - $start) * 1000.0) : 0.0;
+        $offsetMs = $start !== null
+            ? max(0.0, ($start - $this->startedAt) * 1000.0)
+            : max(0.0, ($now - $this->startedAt) * 1000.0);
+
+        match ($result) {
+            'hit' => (function () use ($durationMs): void {
+                $this->cacheHits++;
+                $this->cacheMs += $durationMs;
+            })(),
+            'miss' => (function () use ($durationMs): void {
+                $this->cacheMisses++;
+                $this->cacheMs += $durationMs;
+            })(),
+            'write' => (function () use ($durationMs): void {
+                $this->cacheWrites++;
+                $this->cacheMs += $durationMs;
+            })(),
+            default => null, // 'delete' (KeyForgotten) is recorded as a span only.
+        };
+
+        $this->appendSpan(new SpanItem(
+            type: 'CACHE',
+            offsetMs: $offsetMs,
+            durationMs: $durationMs,
+            label: $key,
+            result: $result,
+        ));
+    }
+
+    public function startHttp(int $objectId): void
+    {
+        if ($this->ignored) {
+            return;
+        }
+
+        $this->pendingHttp[$objectId] = microtime(true);
+    }
+
+    public function finishHttp(int $objectId, string $label, ?int $status): void
+    {
+        if ($this->ignored) {
+            return;
+        }
+
+        $now = microtime(true);
+        $start = $this->pendingHttp[$objectId] ?? null;
+        unset($this->pendingHttp[$objectId]);
+
+        $durationMs = $start !== null ? max(0.0, ($now - $start) * 1000.0) : 0.0;
+        $offsetMs = $start !== null
+            ? max(0.0, ($start - $this->startedAt) * 1000.0)
+            : max(0.0, ($now - $this->startedAt) * 1000.0);
+
+        $this->httpCount++;
+        $this->httpMs += $durationMs;
+
+        $this->appendSpan(new SpanItem(
+            type: 'HTTP',
+            offsetMs: $offsetMs,
+            durationMs: $durationMs,
+            label: $label,
+            status: $status,
+        ));
+    }
+
+    public function recordJobQueued(string $label): void
+    {
+        if ($this->ignored) {
+            return;
+        }
+
+        $this->appendSpan(new SpanItem(
+            type: 'JOB',
+            offsetMs: max(0.0, (microtime(true) - $this->startedAt) * 1000.0),
+            durationMs: 0.0,
+            label: $label,
+        ));
+    }
+
+    public function startMail(int $objectId): void
+    {
+        if ($this->ignored) {
+            return;
+        }
+
+        $this->pendingMail[$objectId] = microtime(true);
+    }
+
+    public function finishMail(int $objectId, string $label): void
+    {
+        if ($this->ignored) {
+            return;
+        }
+
+        $now = microtime(true);
+        $start = $this->pendingMail[$objectId] ?? null;
+        unset($this->pendingMail[$objectId]);
+
+        $durationMs = $start !== null ? max(0.0, ($now - $start) * 1000.0) : 0.0;
+        $offsetMs = $start !== null
+            ? max(0.0, ($start - $this->startedAt) * 1000.0)
+            : max(0.0, ($now - $this->startedAt) * 1000.0);
+
+        $this->appendSpan(new SpanItem(
+            type: 'MAIL',
+            offsetMs: $offsetMs,
+            durationMs: $durationMs,
+            label: $label,
+        ));
+    }
+
+    public function recordLog(string $label): void
+    {
+        if ($this->ignored) {
+            return;
+        }
+
+        $this->appendSpan(new SpanItem(
+            type: 'LOG',
+            offsetMs: max(0.0, (microtime(true) - $this->startedAt) * 1000.0),
+            durationMs: 0.0,
+            label: $label,
+        ));
+    }
+
+    public function totals(): TelemetryTotals
+    {
+        return new TelemetryTotals(
+            dbCount: $this->dbCount,
+            dbMs: $this->dbMs,
+            cacheHits: $this->cacheHits,
+            cacheMisses: $this->cacheMisses,
+            cacheWrites: $this->cacheWrites,
+            cacheMs: $this->cacheMs,
+            httpCount: $this->httpCount,
+            httpMs: $this->httpMs,
+        );
+    }
+
+    /**
+     * @return list<SpanItem>
+     */
+    public function spans(): array
+    {
+        return $this->spans;
+    }
+
+    private function appendSpan(SpanItem $span): void
+    {
+        if (count($this->spans) >= $this->maxSpans) {
+            return;
+        }
+
+        $this->spans[] = $span;
+    }
+
+    private function cacheBucket(string $op, string $key, ?string $storeName): string
+    {
+        return $op.':'.($storeName ?? '').':'.$key;
+    }
+
+    private function popCacheStart(string $op, string $key, ?string $storeName): ?float
+    {
+        $bucket = $this->cacheBucket($op, $key, $storeName);
+
+        if (empty($this->pendingCache[$bucket])) {
+            return null;
+        }
+
+        $start = array_shift($this->pendingCache[$bucket]);
+
+        if ($this->pendingCache[$bucket] === []) {
+            unset($this->pendingCache[$bucket]);
+        }
+
+        return $start;
+    }
+}

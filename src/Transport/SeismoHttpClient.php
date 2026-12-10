@@ -17,6 +17,10 @@ final class SeismoHttpClient
 
     public const int MAX_BATCH_EVENTS = 100;
 
+    public const int MAX_REQUESTS_BATCH_EVENTS = 500;
+
+    public const int MAX_COMMANDS_BATCH_EVENTS = 100;
+
     public const int MAX_BATCH_BYTES = 2097152;
 
     public function __construct(
@@ -127,6 +131,60 @@ final class SeismoHttpClient
         );
     }
 
+    /**
+     * @param  list<string>  $jsonPayloads
+     */
+    public function sendRequestsBatch(array $jsonPayloads, SeismoConfig $config): DeliveryResult
+    {
+        if ($jsonPayloads === []) {
+            return DeliveryResult::success();
+        }
+
+        if (count($jsonPayloads) > self::MAX_REQUESTS_BATCH_EVENTS) {
+            return DeliveryResult::permanent(413, 'Seismo requests batch exceeds maximum of 500 events.');
+        }
+
+        $jsonBody = '{"requests":['.implode(',', $jsonPayloads).']}';
+
+        if (strlen($jsonBody) > self::MAX_BATCH_BYTES) {
+            return DeliveryResult::permanent(413, 'Seismo requests batch payload exceeds 2 MB limit.');
+        }
+
+        return $this->postJson(
+            url: $config->endpoint.'/api/v1/requests',
+            jsonBody: $jsonBody,
+            timeout: $config->batchTimeout,
+            config: $config,
+        );
+    }
+
+    /**
+     * @param  list<string>  $jsonPayloads
+     */
+    public function sendCommandsBatch(array $jsonPayloads, SeismoConfig $config, ?float $timeout = null): DeliveryResult
+    {
+        if ($jsonPayloads === []) {
+            return DeliveryResult::success();
+        }
+
+        if (count($jsonPayloads) > self::MAX_COMMANDS_BATCH_EVENTS) {
+            return DeliveryResult::permanent(413, 'Seismo commands batch exceeds maximum of 100 events.');
+        }
+
+        $jsonBody = '{"commands":['.implode(',', $jsonPayloads).']}';
+
+        if (strlen($jsonBody) > self::MAX_BATCH_BYTES) {
+            return DeliveryResult::permanent(413, 'Seismo commands batch payload exceeds 2 MB limit.');
+        }
+
+        return $this->postJson(
+            url: $config->endpoint.'/api/v1/commands',
+            jsonBody: $jsonBody,
+            timeout: $timeout ?? $config->batchTimeout,
+            config: $config,
+        );
+    }
+
     private function postJson(string $url, string $jsonBody, float $timeout, SeismoConfig $config): DeliveryResult
     {
         try {
@@ -158,6 +216,26 @@ final class SeismoHttpClient
             return DeliveryResult::retryable($status, sprintf('HTTP %d from Seismo ingest API.', $status));
         }
 
-        return DeliveryResult::permanent($status, sprintf('Permanent HTTP %d from Seismo ingest API.', $status));
+        $bodyError = $this->extractErrorMessage($response);
+
+        return DeliveryResult::permanent(
+            $status,
+            $bodyError ?? sprintf('Permanent HTTP %d from Seismo ingest API.', $status),
+        );
+    }
+
+    private function extractErrorMessage(Response $response): ?string
+    {
+        try {
+            $decoded = $response->json();
+
+            if (is_array($decoded) && is_string($decoded['error'] ?? null) && trim($decoded['error']) !== '') {
+                return trim($decoded['error']);
+            }
+        } catch (Throwable) {
+            // Fall back to generic status message.
+        }
+
+        return null;
     }
 }

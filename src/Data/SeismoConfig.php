@@ -16,10 +16,19 @@ final readonly class SeismoConfig
         'x-csrf-token',
     ];
 
+    /** @var list<string> */
+    public const array DEFAULT_REQUEST_HEADERS_ALLOWLIST = [
+        'X-App-Version',
+        'X-Platform',
+    ];
+
     /**
      * @param  list<string>  $scrubFields
      * @param  list<class-string<\Throwable>>  $dontReport
      * @param  list<string>  $requestRedactHeaders
+     * @param  list<string>  $requestsHeadersAllowlist
+     * @param  list<string>  $requestsIgnore
+     * @param  list<string>  $commandsIgnore
      */
     public function __construct(
         public bool $enabled,
@@ -56,6 +65,17 @@ final readonly class SeismoConfig
         public array $requestRedactHeaders = self::DEFAULT_REDACT_HEADERS,
         public bool $includePreviousExceptions = false,
         public int $maxPreviousExceptionDepth = 5,
+        public bool $requestsEnabled = true,
+        public ?string $requestsRedisConnection = null,
+        public int $requestsBufferMaxItems = 50000,
+        public int $requestsBatchSize = 500,
+        public array $requestsHeadersAllowlist = self::DEFAULT_REQUEST_HEADERS_ALLOWLIST,
+        public array $requestsIgnore = [],
+        public bool $commandsEnabled = true,
+        public ?string $commandsRedisConnection = null,
+        public int $commandsBufferMaxItems = 5000,
+        public int $commandsBatchSize = 100,
+        public array $commandsIgnore = [],
     ) {}
 
     /**
@@ -71,6 +91,8 @@ final readonly class SeismoConfig
         $privacy = is_array($config['privacy'] ?? null) ? $config['privacy'] : [];
         $request = is_array($config['request'] ?? null) ? $config['request'] : [];
         $exceptions = is_array($config['exceptions'] ?? null) ? $config['exceptions'] : [];
+        $requests = is_array($config['requests'] ?? null) ? $config['requests'] : [];
+        $commands = is_array($config['commands'] ?? null) ? $config['commands'] : [];
 
         $redactHeaders = array_key_exists('redact_headers', $request) && is_array($request['redact_headers'])
             ? array_values(array_filter(
@@ -78,6 +100,21 @@ final readonly class SeismoConfig
                 static fn (mixed $v): bool => is_string($v) && trim($v) !== '',
             ))
             : self::DEFAULT_REDACT_HEADERS;
+
+        $requestsHeadersAllowlist = array_key_exists('headers_allowlist', $requests) && is_array($requests['headers_allowlist'])
+            ? array_values(array_filter(
+                $requests['headers_allowlist'],
+                static fn (mixed $v): bool => is_string($v) && trim($v) !== '',
+            ))
+            : self::DEFAULT_REQUEST_HEADERS_ALLOWLIST;
+
+        $requestsRedisConnection = is_string($requests['redis_connection'] ?? null) && $requests['redis_connection'] !== ''
+            ? $requests['redis_connection']
+            : null;
+
+        $commandsRedisConnection = is_string($commands['redis_connection'] ?? null) && $commands['redis_connection'] !== ''
+            ? $commands['redis_connection']
+            : null;
 
         $serverTimezone = is_string($config['server_timezone'] ?? null) && $config['server_timezone'] !== ''
             ? $config['server_timezone']
@@ -140,12 +177,39 @@ final readonly class SeismoConfig
             requestRedactHeaders: $redactHeaders,
             includePreviousExceptions: (bool) ($exceptions['include_previous'] ?? false),
             maxPreviousExceptionDepth: max(1, (int) ($exceptions['max_previous_depth'] ?? 5)),
+            requestsEnabled: (bool) ($requests['enabled'] ?? true),
+            requestsRedisConnection: $requestsRedisConnection,
+            requestsBufferMaxItems: max(1, (int) ($requests['buffer_max_items'] ?? 50000)),
+            requestsBatchSize: max(1, min(500, (int) ($requests['batch_size'] ?? 500))),
+            requestsHeadersAllowlist: $requestsHeadersAllowlist,
+            requestsIgnore: array_values(array_filter(
+                is_array($requests['ignore'] ?? null) ? $requests['ignore'] : [],
+                static fn (mixed $v): bool => is_string($v) && $v !== '',
+            )),
+            commandsEnabled: (bool) ($commands['enabled'] ?? true),
+            commandsRedisConnection: $commandsRedisConnection,
+            commandsBufferMaxItems: max(1, (int) ($commands['buffer_max_items'] ?? 5000)),
+            commandsBatchSize: max(1, min(100, (int) ($commands['batch_size'] ?? 100))),
+            commandsIgnore: array_values(array_filter(
+                is_array($commands['ignore'] ?? null) ? $commands['ignore'] : [],
+                static fn (mixed $v): bool => is_string($v) && $v !== '',
+            )),
         );
     }
 
     public function isConfigured(): bool
     {
         return $this->enabled && $this->hasSafeEndpoint() && $this->apiKey !== '';
+    }
+
+    public function isRequestsConfigured(): bool
+    {
+        return $this->isConfigured() && $this->requestsEnabled;
+    }
+
+    public function isCommandsConfigured(): bool
+    {
+        return $this->isConfigured() && $this->commandsEnabled;
     }
 
     public function hasSafeEndpoint(): bool

@@ -45,6 +45,9 @@ SEISMO_VERSION_FILE=.deploy/current-version
 SEISMO_SERVER_TIMEZONE=UTC
 SEISMO_CACHE_STORE=
 SEISMO_OUTBOX_CONNECTION=
+SEISMO_REDIS_CONNECTION=
+SEISMO_REQUESTS_ENABLED=true
+SEISMO_COMMANDS_ENABLED=true
 ```
 
 ### Extended Diagnostics (Opt-In)
@@ -131,6 +134,18 @@ $schedule->command('seismo:flush')
     ->onOneServer()
     ->withoutOverlapping(5);
 ```
+
+### Shipping Request & Fallback Command Telemetry
+
+Requests are buffered per-host in Redis (`seismo:requests:{host}`) inside `app()->terminating()` without blocking HTTP responses. Run `seismo:ship-requests` on each host (via Supervisor or the scheduler):
+
+```php
+$schedule->command('seismo:ship-requests --max-seconds=55')
+    ->everyMinute()
+    ->withoutOverlapping();
+```
+
+Both `requests` and `commands` telemetry are enabled by default when `SEISMO_ENABLED=true` and can be toggled independently via `SEISMO_REQUESTS_ENABLED=false` and `SEISMO_COMMANDS_ENABLED=false`.
 
 ## Testing & Code Style
 

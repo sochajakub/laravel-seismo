@@ -95,4 +95,28 @@ return [
     'dont_report' => [
         // Exception classes ignored by Seismo in addition to the application's exception handler.
     ],
+
+    'requests' => [
+        'enabled' => (bool) env('SEISMO_REQUESTS_ENABLED', true),
+        'redis_connection' => env('SEISMO_REDIS_CONNECTION'), // null = default Redis connection
+        'buffer_max_items' => 50000,
+        'batch_size' => 500,
+        'headers_allowlist' => [
+            'X-App-Version',
+            'X-Platform',
+        ],
+        'ignore' => [
+            // Route or path patterns to skip, e.g. '/up', '/health'.
+        ],
+    ],
+
+    'commands' => [
+        'enabled' => (bool) env('SEISMO_COMMANDS_ENABLED', true),
+        'redis_connection' => env('SEISMO_REDIS_CONNECTION'), // null = default Redis connection
+        'buffer_max_items' => 5000,
+        'batch_size' => 100,
+        'ignore' => [
+            // Additional command patterns to skip (schedule:run, queue:*, horizon*, octane:*, seismo:* are always skipped).
+        ],
+    ],
 ];

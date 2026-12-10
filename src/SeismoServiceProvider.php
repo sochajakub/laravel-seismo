@@ -6,15 +6,28 @@ namespace Verti\Seismo;
 
 use BackedEnum;
 use DateTimeInterface;
+use Illuminate\Cache\Events\CacheHit;
+use Illuminate\Cache\Events\CacheMissed;
+use Illuminate\Cache\Events\ForgettingKey;
+use Illuminate\Cache\Events\KeyForgotten;
+use Illuminate\Cache\Events\KeyWritten;
+use Illuminate\Cache\Events\RetrievingKey;
+use Illuminate\Cache\Events\WritingKey;
+use Illuminate\Console\Events\CommandFinished;
+use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Foundation\Http\Events\RequestHandled;
 use Illuminate\Http\Client\Events\ConnectionFailed;
+use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Http\Client\Events\ResponseReceived;
+use Illuminate\Http\Request;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Events\JobQueued;
 use Illuminate\Queue\Events\Looping;
 use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Support\Facades\DB;
@@ -22,6 +35,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
 use Monolog\Logger;
 use Stringable;
+use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 use Verti\Seismo\Breadcrumbs\BreadcrumbBuffer;
 use Verti\Seismo\Collectors\EnvironmentCollector;
@@ -29,10 +43,16 @@ use Verti\Seismo\Collectors\ExceptionCollector;
 use Verti\Seismo\Collectors\PayloadBuilder;
 use Verti\Seismo\Collectors\RequestCollector;
 use Verti\Seismo\Console\FlushOutboxCommand;
+use Verti\Seismo\Console\ShipRequestsCommand;
 use Verti\Seismo\Context\ContextTracker;
 use Verti\Seismo\Logging\SeismoLogHandler;
 use Verti\Seismo\Outbox\OutboxRepository;
 use Verti\Seismo\Support\Scrubber;
+use Verti\Seismo\Telemetry\RedisTelemetryBuffer;
+use Verti\Seismo\Telemetry\TelemetryBuffer;
+use Verti\Seismo\Telemetry\TelemetryBuilder;
+use Verti\Seismo\Telemetry\TelemetrySession;
+use Verti\Seismo\Telemetry\TelemetryTracker;
 use Verti\Seismo\Transport\CircuitBreaker;
 use Verti\Seismo\Transport\SeismoHttpClient;
 
@@ -48,9 +68,12 @@ final class SeismoServiceProvider extends ServiceProvider
         $this->app->singleton(CircuitBreaker::class);
         $this->app->singleton(OutboxRepository::class);
         $this->app->singleton(SeismoHttpClient::class);
+        $this->app->singleton(TelemetryBuilder::class);
+        $this->app->singleton(TelemetryBuffer::class, RedisTelemetryBuffer::class);
 
         // Request/job-scoped services ensure Octane's cloned $sandbox never shares mutable state.
         $this->app->scoped(ContextTracker::class);
+        $this->app->scoped(TelemetryTracker::class);
 
         $this->app->scoped(BreadcrumbBuffer::class, function ($app): BreadcrumbBuffer {
             $maxItems = (int) $app['config']->get('seismo.breadcrumbs.max_items', 30);
@@ -70,6 +93,7 @@ final class SeismoServiceProvider extends ServiceProvider
         $this->registerLogDriver();
         $this->registerLifecycleListeners();
         $this->registerBreadcrumbListeners();
+        $this->registerTelemetryListeners();
     }
 
     private function registerPublishing(): void
@@ -92,6 +116,7 @@ final class SeismoServiceProvider extends ServiceProvider
         if ($this->app->runningInConsole()) {
             $this->commands([
                 FlushOutboxCommand::class,
+                ShipRequestsCommand::class,
             ]);
         }
     }
@@ -119,12 +144,14 @@ final class SeismoServiceProvider extends ServiceProvider
             $container = Container::getInstance();
             $container->make(BreadcrumbBuffer::class)->reset();
             $container->make(ContextTracker::class)->enterHttpRequest();
+            $container->make(TelemetryTracker::class)->resetRequest(microtime(true), explicit: true);
         });
 
         $events->listen('Laravel\Octane\Events\RequestTerminated', function (): void {
             $container = Container::getInstance();
             $container->make(BreadcrumbBuffer::class)->reset();
             $container->make(ContextTracker::class)->leaveHttpRequest();
+            $container->make(TelemetryTracker::class)->resetRequest(microtime(true), explicit: false);
         });
 
         $events->listen(JobProcessing::class, function (JobProcessing $event): void {
@@ -184,6 +211,15 @@ final class SeismoServiceProvider extends ServiceProvider
             try {
                 $container = Container::getInstance();
                 $config = $container->make('config');
+                $outboxTable = (string) $config->get('seismo.outbox.table', 'seismo_outbox');
+
+                if ($outboxTable !== '' && str_contains($query->sql, $outboxTable)) {
+                    return;
+                }
+
+                if ($this->shouldRecordTelemetry($container)) {
+                    $container->make(TelemetryTracker::class)->activeSession()->recordQuery($query->sql, (float) $query->time);
+                }
 
                 if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.queries', true)) {
                     return;
@@ -193,12 +229,6 @@ final class SeismoServiceProvider extends ServiceProvider
                 $source = $container->make(ContextTracker::class)->detectSource($app);
 
                 if ($source === 'CLI' && ! (bool) $config->get('seismo.breadcrumbs.queries_in_cli', false)) {
-                    return;
-                }
-
-                $outboxTable = (string) $config->get('seismo.outbox.table', 'seismo_outbox');
-
-                if ($outboxTable !== '' && str_contains($query->sql, $outboxTable)) {
                     return;
                 }
 
@@ -212,18 +242,43 @@ final class SeismoServiceProvider extends ServiceProvider
             }
         });
 
-        $events->listen(ResponseReceived::class, function (ResponseReceived $event): void {
+        $events->listen(RequestSending::class, function (RequestSending $event): void {
             try {
                 $container = Container::getInstance();
                 $config = $container->make('config');
 
-                if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.http_client', true)) {
+                if ($this->isSeismoEndpointUrl($event->request->url(), (string) $config->get('seismo.endpoint', ''))) {
                     return;
                 }
 
+                if ($this->shouldRecordTelemetry($container)) {
+                    $container->make(TelemetryTracker::class)->activeSession()->startHttp(spl_object_id($event->request));
+                }
+            } catch (Throwable) {
+                // Never interfere with outgoing HTTP calls.
+            }
+        });
+
+        $events->listen(ResponseReceived::class, function (ResponseReceived $event): void {
+            try {
+                $container = Container::getInstance();
+                $config = $container->make('config');
                 $url = $event->request->url();
 
                 if ($this->isSeismoEndpointUrl($url, (string) $config->get('seismo.endpoint', ''))) {
+                    return;
+                }
+
+                if ($this->shouldRecordTelemetry($container)) {
+                    $label = TelemetryTracker::formatHttpLabel($event->request->method(), $url);
+                    $container->make(TelemetryTracker::class)->activeSession()->finishHttp(
+                        spl_object_id($event->request),
+                        $label,
+                        $event->response->status(),
+                    );
+                }
+
+                if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.http_client', true)) {
                     return;
                 }
 
@@ -241,14 +296,22 @@ final class SeismoServiceProvider extends ServiceProvider
             try {
                 $container = Container::getInstance();
                 $config = $container->make('config');
-
-                if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.http_client', true)) {
-                    return;
-                }
-
                 $url = $event->request->url();
 
                 if ($this->isSeismoEndpointUrl($url, (string) $config->get('seismo.endpoint', ''))) {
+                    return;
+                }
+
+                if ($this->shouldRecordTelemetry($container)) {
+                    $label = TelemetryTracker::formatHttpLabel($event->request->method(), $url);
+                    $container->make(TelemetryTracker::class)->activeSession()->finishHttp(
+                        spl_object_id($event->request),
+                        $label,
+                        null,
+                    );
+                }
+
+                if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.http_client', true)) {
                     return;
                 }
 
@@ -270,17 +333,349 @@ final class SeismoServiceProvider extends ServiceProvider
                 }
 
                 $config = $container->make('config');
+                $message = $container->make(Scrubber::class)->truncateString($event->message, 256);
+                $formatted = sprintf('[%s] %s', strtoupper($event->level), $message);
+
+                if ($this->shouldRecordTelemetry($container)) {
+                    $container->make(TelemetryTracker::class)->activeSession()->recordLog($formatted);
+                }
 
                 if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.logs', true)) {
                     return;
                 }
 
-                $message = $container->make(Scrubber::class)->truncateString($event->message, 256);
-                $container->make(BreadcrumbBuffer::class)->record('LOG', sprintf('[%s] %s', strtoupper($event->level), $message));
+                $container->make(BreadcrumbBuffer::class)->record('LOG', $formatted);
             } catch (Throwable) {
                 // Never interfere with logging.
             }
         });
+    }
+
+    private function registerTelemetryListeners(): void
+    {
+        /** @var Dispatcher $events */
+        $events = $this->app->make(Dispatcher::class);
+
+        $events->listen(RequestHandled::class, function (RequestHandled $event): void {
+            try {
+                $container = Container::getInstance();
+                $tracker = $container->make(TelemetryTracker::class);
+                $session = $tracker->requestSession();
+                $explicitStart = $tracker->hasExplicitRequestStart();
+                $tracker->resetRequest(microtime(true), explicit: false);
+
+                if (! $event->request instanceof Request || ! $event->response instanceof Response) {
+                    return;
+                }
+
+                $client = $container->make(SeismoClient::class);
+                $config = $client->config();
+
+                if (! $config->isRequestsConfigured()) {
+                    return;
+                }
+
+                $targetApp = $container instanceof Application ? $container : $this->app;
+                $endedAt = microtime(true);
+                $startedAt = $explicitStart
+                    ? $session->startedAt
+                    : (defined('LARAVEL_START') && ! $targetApp->runningUnitTests()
+                        ? (float) LARAVEL_START
+                        : $session->startedAt);
+                $durationMs = max(0.0, ($endedAt - $startedAt) * 1000.0);
+
+                $request = $event->request;
+                $response = $event->response;
+                $pushed = false;
+
+                $targetApp->terminating(function () use (&$pushed, $request, $response, $session, $config, $durationMs, $container): void {
+                    if ($pushed) {
+                        return;
+                    }
+
+                    $pushed = true;
+
+                    try {
+                        $builder = $container->make(TelemetryBuilder::class);
+                        $payload = $builder->buildRequestEvent($request, $response, $session, $config, $durationMs);
+
+                        if ($payload === null) {
+                            return;
+                        }
+
+                        $container->make(TelemetryBuffer::class)->push(
+                            RedisTelemetryBuffer::requestsKey(),
+                            $payload->toJson(),
+                            $config->requestsBufferMaxItems,
+                            $config->requestsRedisConnection,
+                        );
+                    } catch (Throwable) {
+                        // Never break or slow down the player response.
+                    }
+                });
+            } catch (Throwable) {
+                // Never interfere with HTTP responses.
+            }
+        });
+
+        $events->listen(CommandStarting::class, function (CommandStarting $event): void {
+            try {
+                $container = Container::getInstance();
+                $config = $container->make(SeismoClient::class)->config();
+                $builder = $container->make(TelemetryBuilder::class);
+                $ignored = ! $config->isCommandsConfigured() || $builder->shouldIgnoreCommand($event->command, $config);
+
+                $container->make(TelemetryTracker::class)->pushCommand(
+                    command: $event->command,
+                    line: trim((string) $event->input),
+                    ignored: $ignored,
+                    startedAt: microtime(true),
+                );
+            } catch (Throwable) {
+                // Never interfere with Artisan commands.
+            }
+        });
+
+        $events->listen(CommandFinished::class, function (CommandFinished $event): void {
+            try {
+                $container = Container::getInstance();
+                $session = $container->make(TelemetryTracker::class)->popCommand();
+
+                if (! $session instanceof TelemetrySession || $session->ignored) {
+                    return;
+                }
+
+                $client = $container->make(SeismoClient::class);
+                $config = $client->config();
+
+                if (! $config->isCommandsConfigured()) {
+                    return;
+                }
+
+                $durationMs = max(0.0, (microtime(true) - $session->startedAt) * 1000.0);
+                $builder = $container->make(TelemetryBuilder::class);
+                $payload = $builder->buildCommandEvent(
+                    command: $event->command,
+                    line: $session->line ?? $event->command,
+                    exitCode: $event->exitCode,
+                    session: $session,
+                    config: $config,
+                    durationMs: $durationMs,
+                );
+
+                $json = $payload->toJson();
+                $circuitBreaker = $container->make(CircuitBreaker::class);
+                $buffer = $container->make(TelemetryBuffer::class);
+
+                if ($circuitBreaker->isOpen($config)) {
+                    $buffer->push(
+                        RedisTelemetryBuffer::commandsKey(),
+                        $json,
+                        $config->commandsBufferMaxItems,
+                        $config->commandsRedisConnection,
+                    );
+
+                    return;
+                }
+
+                $result = $container->make(SeismoHttpClient::class)->sendCommandsBatch([$json], $config, $config->timeout);
+
+                if ($result->isSuccess()) {
+                    $circuitBreaker->recordSuccess($config);
+
+                    return;
+                }
+
+                if ($result->isRetryable()) {
+                    $circuitBreaker->recordFailure($config);
+                    $buffer->push(
+                        RedisTelemetryBuffer::commandsKey(),
+                        $json,
+                        $config->commandsBufferMaxItems,
+                        $config->commandsRedisConnection,
+                    );
+
+                    return;
+                }
+
+                $client->logInternalWarning(sprintf(
+                    'Seismo rejected command event %s permanently (HTTP %s): %s',
+                    $payload->eventId,
+                    $result->httpStatus ?? 'unknown',
+                    $result->error ?? 'permanent failure',
+                ));
+            } catch (Throwable $e) {
+                try {
+                    Container::getInstance()->make(SeismoClient::class)
+                        ->logInternalWarning('Failed to report command event to Seismo: '.$e->getMessage());
+                } catch (Throwable) {
+                    // Never interfere with Artisan command exit.
+                }
+            }
+        });
+
+        $events->listen(RetrievingKey::class, function (RetrievingKey $event): void {
+            $this->handleCacheTelemetry(fn (TelemetrySession $session) => $session->startCacheOperation('get', $event->key, $event->storeName), $event->key);
+        });
+
+        $events->listen(CacheHit::class, function (CacheHit $event): void {
+            $this->handleCacheTelemetry(fn (TelemetrySession $session) => $session->finishCacheOperation('get', 'hit', $event->key, $event->storeName), $event->key);
+        });
+
+        $events->listen(CacheMissed::class, function (CacheMissed $event): void {
+            $this->handleCacheTelemetry(fn (TelemetrySession $session) => $session->finishCacheOperation('get', 'miss', $event->key, $event->storeName), $event->key);
+        });
+
+        $events->listen(WritingKey::class, function (WritingKey $event): void {
+            $this->handleCacheTelemetry(fn (TelemetrySession $session) => $session->startCacheOperation('write', $event->key, $event->storeName), $event->key);
+        });
+
+        $events->listen(KeyWritten::class, function (KeyWritten $event): void {
+            $this->handleCacheTelemetry(fn (TelemetrySession $session) => $session->finishCacheOperation('write', 'write', $event->key, $event->storeName), $event->key);
+        });
+
+        $events->listen(ForgettingKey::class, function (ForgettingKey $event): void {
+            $this->handleCacheTelemetry(fn (TelemetrySession $session) => $session->startCacheOperation('delete', $event->key, $event->storeName), $event->key);
+        });
+
+        $events->listen(KeyForgotten::class, function (KeyForgotten $event): void {
+            $this->handleCacheTelemetry(fn (TelemetrySession $session) => $session->finishCacheOperation('delete', 'delete', $event->key, $event->storeName), $event->key);
+        });
+
+        $events->listen(JobQueued::class, function (JobQueued $event): void {
+            try {
+                $container = Container::getInstance();
+
+                if (! $this->shouldRecordTelemetry($container)) {
+                    return;
+                }
+
+                $label = $this->formatJobLabel($event);
+                $container->make(TelemetryTracker::class)->activeSession()->recordJobQueued($label);
+            } catch (Throwable) {
+                // Never interfere with job dispatching.
+            }
+        });
+
+        // Listen by class name so illuminate/mail stays an optional dependency.
+        $events->listen('Illuminate\Mail\Events\MessageSending', function (object $event): void {
+            try {
+                $container = Container::getInstance();
+
+                if (! $this->shouldRecordTelemetry($container) || ! isset($event->message) || ! is_object($event->message)) {
+                    return;
+                }
+
+                $container->make(TelemetryTracker::class)->activeSession()->startMail(spl_object_id($event->message));
+            } catch (Throwable) {
+                // Never interfere with mail sending.
+            }
+        });
+
+        $events->listen('Illuminate\Mail\Events\MessageSent', function (object $event): void {
+            try {
+                $container = Container::getInstance();
+
+                if (! $this->shouldRecordTelemetry($container)) {
+                    return;
+                }
+
+                $objectId = isset($event->message) && is_object($event->message) ? spl_object_id($event->message) : 0;
+                $label = 'Mail';
+
+                if (isset($event->data) && is_array($event->data) && is_string($event->data['__laravel_mailable'] ?? null) && $event->data['__laravel_mailable'] !== '') {
+                    $label = $event->data['__laravel_mailable'];
+                } elseif (isset($event->message) && is_object($event->message) && method_exists($event->message, 'getSubject')) {
+                    $subject = $event->message->getSubject();
+
+                    if (is_string($subject) && trim($subject) !== '') {
+                        $label = trim($subject);
+                    }
+                }
+
+                $container->make(TelemetryTracker::class)->activeSession()->finishMail($objectId, $label);
+            } catch (Throwable) {
+                // Never interfere with mail sending.
+            }
+        });
+    }
+
+    /**
+     * @param  callable(TelemetrySession): void  $callback
+     */
+    private function handleCacheTelemetry(callable $callback, string $key): void
+    {
+        try {
+            if (str_contains($key, 'seismo:')) {
+                return;
+            }
+
+            $container = Container::getInstance();
+
+            if (! $this->shouldRecordTelemetry($container)) {
+                return;
+            }
+
+            $callback($container->make(TelemetryTracker::class)->activeSession());
+        } catch (Throwable) {
+            // Never interfere with cache operations.
+        }
+    }
+
+    private function shouldRecordTelemetry(Container $container): bool
+    {
+        if ($container->make(ContextTracker::class)->isInQueueJob()) {
+            return false;
+        }
+
+        $config = $container->make('config');
+
+        if (! (bool) $config->get('seismo.enabled', false)) {
+            return false;
+        }
+
+        $tracker = $container->make(TelemetryTracker::class);
+
+        if ($tracker->isTrackingCommand()) {
+            return (bool) $config->get('seismo.commands.enabled', true) && ! $tracker->activeSession()->ignored;
+        }
+
+        $app = $container instanceof Application ? $container : $this->app;
+
+        if ($app->runningInConsole() && ! $container->make(ContextTracker::class)->isInHttpRequest()) {
+            return false;
+        }
+
+        return (bool) $config->get('seismo.requests.enabled', true);
+    }
+
+    private function formatJobLabel(JobQueued $event): string
+    {
+        $jobName = 'Closure';
+
+        if (is_object($event->job)) {
+            $jobName = $event->job::class;
+        } elseif (is_string($event->job) && $event->job !== '') {
+            $jobName = $event->job;
+        }
+
+        if ($jobName === 'Closure') {
+            try {
+                $payload = $event->payload();
+
+                if (is_string($payload['displayName'] ?? null) && $payload['displayName'] !== '') {
+                    $jobName = $payload['displayName'];
+                }
+            } catch (Throwable) {
+                // Keep Closure label.
+            }
+        }
+
+        if (is_int($event->delay) && $event->delay > 0) {
+            return sprintf('%s (delay %ds)', $jobName, $event->delay);
+        }
+
+        return $jobName;
     }
 
     private function isSeismoEndpointUrl(string $url, string $endpoint): bool
@@ -289,7 +684,7 @@ final class SeismoServiceProvider extends ServiceProvider
             return false;
         }
 
-        return str_starts_with($url, rtrim($endpoint, '/').'/api/v1/ingest');
+        return str_starts_with($url, rtrim($endpoint, '/').'/api/v1/');
     }
 
     /**

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Verti\Seismo\Tests;
 
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Queue\Job;
+use Illuminate\Http\Request;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
@@ -116,5 +118,42 @@ final class OctaneAndHorizonIsolationTest extends TestCase
         $this->assertCount(30, $items);
         $this->assertSame('Entry 71', $items[0]->message);
         $this->assertSame('Entry 100', $items[29]->message);
+    }
+
+    public function test_octane_cloned_sandbox_receives_terminating_callback_and_fresh_request(): void
+    {
+        Http::fake([
+            'https://seismo.example.com/api/v1/ingest' => Http::response([], 202),
+        ]);
+
+        // Resolve singleton client before Octane clones the sandbox container.
+        $baseApp = $this->app;
+        $baseApp->instance('request', Request::create('/stale-base-endpoint', 'GET'));
+        $sandbox = clone $baseApp;
+
+        try {
+            Container::setInstance($sandbox);
+            $sandbox->instance('request', Request::create('/api/v1/sandbox-endpoint', 'POST', ['offer_id' => 7]));
+
+            Event::dispatch('Laravel\Octane\Events\RequestReceived');
+            Seismo::report(new RuntimeException('Sandbox failure'));
+
+            $this->assertCount(0, Http::recorded());
+
+            // Terminating the cloned sandbox (not the base app) must deliver the event.
+            $sandbox->terminate();
+
+            $recorded = Http::recorded();
+            $this->assertCount(1, $recorded);
+
+            $body = json_decode($recorded[0][0]->body(), true, 512, JSON_THROW_ON_ERROR);
+            $this->assertSame('HTTP', $body['source']);
+            $this->assertSame('POST', $body['request']['method']);
+            $this->assertSame('/api/v1/sandbox-endpoint', $body['request']['endpoint']);
+            $this->assertSame(['offer_id' => 7], $body['request']['payload']);
+        } finally {
+            Event::dispatch('Laravel\Octane\Events\RequestTerminated');
+            Container::setInstance($baseApp);
+        }
     }
 }

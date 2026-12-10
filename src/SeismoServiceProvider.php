@@ -145,40 +145,38 @@ final class SeismoServiceProvider extends ServiceProvider
                 $tracker->enterHttpRequest();
             }
 
-            $client = $this->app->make(SeismoClient::class);
-            $config = $client->config();
-
-            if (! $config->breadcrumbsEnabled) {
+            if (! (bool) $this->app['config']->get('seismo.breadcrumbs.enabled', true)) {
                 return;
             }
 
             $method = strtoupper($event->request->method());
             $path = '/'.ltrim($event->request->path(), '/');
 
-            $client->addBreadcrumb('ROUTE', sprintf('%s %s', $method, $path));
+            $this->app->make(BreadcrumbBuffer::class)->record('ROUTE', sprintf('%s %s', $method, $path));
         });
 
         DB::listen(function (QueryExecuted $query): void {
             try {
-                $client = $this->app->make(SeismoClient::class);
-                $config = $client->config();
+                $config = $this->app['config'];
 
-                if (! $config->breadcrumbsEnabled || ! $config->breadcrumbsQueries) {
+                if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.queries', true)) {
                     return;
                 }
 
                 $source = $this->app->make(ContextTracker::class)->detectSource($this->app);
 
-                if ($source === 'CLI' && ! $config->breadcrumbsQueriesInCli) {
+                if ($source === 'CLI' && ! (bool) $config->get('seismo.breadcrumbs.queries_in_cli', false)) {
                     return;
                 }
 
-                if ($config->outboxTable !== '' && str_contains($query->sql, $config->outboxTable)) {
+                $outboxTable = (string) $config->get('seismo.outbox.table', 'seismo_outbox');
+
+                if ($outboxTable !== '' && str_contains($query->sql, $outboxTable)) {
                     return;
                 }
 
                 // Record only the SQL template with placeholders; never interpolate bindings.
-                $client->addBreadcrumb('QUERY', $query->sql, $query->time);
+                $this->app->make(BreadcrumbBuffer::class)->record('QUERY', $query->sql, $query->time);
             } catch (Throwable) {
                 // Never interfere with database queries.
             }
@@ -186,16 +184,15 @@ final class SeismoServiceProvider extends ServiceProvider
 
         $events->listen(ResponseReceived::class, function (ResponseReceived $event): void {
             try {
-                $client = $this->app->make(SeismoClient::class);
-                $config = $client->config();
+                $config = $this->app['config'];
 
-                if (! $config->breadcrumbsEnabled || ! $config->breadcrumbsHttpClient) {
+                if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.http_client', true)) {
                     return;
                 }
 
                 $url = $event->request->url();
 
-                if ($this->isSeismoEndpointUrl($url, $config->endpoint)) {
+                if ($this->isSeismoEndpointUrl($url, (string) $config->get('seismo.endpoint', ''))) {
                     return;
                 }
 
@@ -203,7 +200,7 @@ final class SeismoServiceProvider extends ServiceProvider
                 $method = strtoupper($event->request->method());
                 $status = $event->response->status();
 
-                $client->addBreadcrumb('HTTP', sprintf('%s %s -> %d', $method, $cleanUrl, $status));
+                $this->app->make(BreadcrumbBuffer::class)->record('HTTP', sprintf('%s %s -> %d', $method, $cleanUrl, $status));
             } catch (Throwable) {
                 // Never interfere with outgoing HTTP calls.
             }
@@ -211,23 +208,22 @@ final class SeismoServiceProvider extends ServiceProvider
 
         $events->listen(ConnectionFailed::class, function (ConnectionFailed $event): void {
             try {
-                $client = $this->app->make(SeismoClient::class);
-                $config = $client->config();
+                $config = $this->app['config'];
 
-                if (! $config->breadcrumbsEnabled || ! $config->breadcrumbsHttpClient) {
+                if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.http_client', true)) {
                     return;
                 }
 
                 $url = $event->request->url();
 
-                if ($this->isSeismoEndpointUrl($url, $config->endpoint)) {
+                if ($this->isSeismoEndpointUrl($url, (string) $config->get('seismo.endpoint', ''))) {
                     return;
                 }
 
                 $cleanUrl = $this->app->make(Scrubber::class)->stripQueryString($url);
                 $method = strtoupper($event->request->method());
 
-                $client->addBreadcrumb('HTTP', sprintf('%s %s -> CONNECTION_FAILED', $method, $cleanUrl));
+                $this->app->make(BreadcrumbBuffer::class)->record('HTTP', sprintf('%s %s -> CONNECTION_FAILED', $method, $cleanUrl));
             } catch (Throwable) {
                 // Never interfere with outgoing HTTP calls.
             }
@@ -235,20 +231,18 @@ final class SeismoServiceProvider extends ServiceProvider
 
         $events->listen(MessageLogged::class, function (MessageLogged $event): void {
             try {
-                $client = $this->app->make(SeismoClient::class);
-
-                if ($client->isLoggingInternal()) {
+                if ($this->app->make(SeismoClient::class)->isLoggingInternal()) {
                     return;
                 }
 
-                $config = $client->config();
+                $config = $this->app['config'];
 
-                if (! $config->breadcrumbsEnabled || ! $config->breadcrumbsLogs) {
+                if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.logs', true)) {
                     return;
                 }
 
                 $message = $this->app->make(Scrubber::class)->truncateString($event->message, 256);
-                $client->addBreadcrumb('LOG', sprintf('[%s] %s', strtoupper($event->level), $message));
+                $this->app->make(BreadcrumbBuffer::class)->record('LOG', sprintf('[%s] %s', strtoupper($event->level), $message));
             } catch (Throwable) {
                 // Never interfere with logging.
             }

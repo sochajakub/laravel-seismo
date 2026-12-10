@@ -104,6 +104,72 @@ final class FlushOutboxCommandTest extends TestCase
         $this->assertCount(0, Http::recorded());
     }
 
+    public function test_splits_batch_on_permanent_error_and_drops_only_the_bad_event(): void
+    {
+        $deliveredIds = [];
+
+        Http::fake([
+            'https://seismo.example.com/api/v1/ingest/batch' => Http::response(['error' => 'invalid event in batch'], 400),
+            'https://seismo.example.com/api/v1/ingest' => function ($request) use (&$deliveredIds) {
+                $decoded = json_decode($request->body(), true, 512, JSON_THROW_ON_ERROR);
+
+                if (($decoded['message'] ?? '') === 'BAD_EVENT') {
+                    return Http::response(['error' => 'invalid event'], 400);
+                }
+
+                $deliveredIds[] = $decoded['event_id'];
+
+                return Http::response(['status' => 'accepted'], 202);
+            },
+        ]);
+
+        $goodIds = $this->seedOutboxRows(2);
+        $badId = Str::uuid7()->toString();
+
+        DB::table('seismo_outbox')->insert([
+            'event_id' => $badId,
+            'payload' => json_encode([
+                'event_id' => $badId,
+                'type' => 'log',
+                'level' => 'INFO',
+                'source' => 'CLI',
+                'occurred_at' => CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.u\Z'),
+                'server_timezone' => 'UTC',
+                'server_utc_offset' => '+00:00',
+                'host' => 'test-host',
+                'message' => 'BAD_EVENT',
+                'context' => (object) [],
+                'environment' => ['runtime' => 'PHP 8.5 · CLI'],
+            ], JSON_THROW_ON_ERROR),
+            'attempts' => 0,
+            'created_at' => CarbonImmutable::now('UTC')->format('Y-m-d H:i:s'),
+        ]);
+
+        $this->artisan('seismo:flush')->assertExitCode(0);
+
+        $this->assertSame($goodIds, $deliveredIds);
+
+        $client = $this->app->make(SeismoClient::class);
+        $outbox = $this->app->make(OutboxRepository::class);
+        $this->assertSame(0, $outbox->count($client->config()));
+    }
+
+    public function test_internal_flush_warning_does_not_loop_back_into_seismo_log_channel(): void
+    {
+        Http::fake();
+
+        config()->set('logging.channels.seismo', [
+            'driver' => 'seismo',
+            'level' => 'warning',
+        ]);
+        config()->set('logging.default', 'seismo');
+        config()->set('seismo.outbox.table', 'non_existent_outbox_table');
+
+        $this->artisan('seismo:flush')->assertExitCode(0);
+
+        $this->assertCount(0, Http::recorded());
+    }
+
     /**
      * @return list<string>
      */

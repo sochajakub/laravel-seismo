@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Verti\Seismo;
 
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\Facades\Log;
@@ -87,7 +88,7 @@ final class SeismoClient
      */
     public function warning(string $message, array $context = []): void
     {
-        $this->log('WARNING', $message, $context);
+        $this->log('WARN', $message, $context);
     }
 
     /**
@@ -185,8 +186,11 @@ final class SeismoClient
         // terminating() does not run between jobs in long-lived workers.
         if ($payload->source === 'HTTP') {
             $delivered = false;
+            // Resolve active container so Octane's per-request $sandbox runs terminating().
+            $container = Container::getInstance();
+            $targetApp = $container instanceof Application ? $container : $this->app;
 
-            $this->app->terminating(function () use (&$delivered, $payload, $config): void {
+            $targetApp->terminating(function () use (&$delivered, $payload, $config): void {
                 if ($delivered) {
                     return;
                 }
@@ -218,7 +222,7 @@ final class SeismoClient
         }
     }
 
-    private function logInternalWarning(string $message): void
+    public function logInternalWarning(string $message): void
     {
         if ($this->loggingInternal) {
             return;

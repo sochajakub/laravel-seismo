@@ -31,14 +31,19 @@ final class SeismoHttpClient
             return DeliveryResult::permanent(400, $e->getMessage());
         }
 
-        if (strlen($json) > self::MAX_SINGLE_BYTES) {
+        return $this->sendRawSingle($json, $config, $config->timeout);
+    }
+
+    public function sendRawSingle(string $jsonPayload, SeismoConfig $config, ?float $timeout = null): DeliveryResult
+    {
+        if (strlen($jsonPayload) > self::MAX_SINGLE_BYTES) {
             return DeliveryResult::permanent(413, 'Seismo single event payload exceeds 256 KB limit.');
         }
 
         return $this->postJson(
             url: $config->endpoint.'/api/v1/ingest',
-            jsonBody: $json,
-            timeout: $config->timeout,
+            jsonBody: $jsonPayload,
+            timeout: $timeout ?? $config->timeout,
             config: $config,
         );
     }

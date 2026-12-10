@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Verti\Seismo\Collectors;
 
-use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Verti\Seismo\Data\RequestData;
 use Verti\Seismo\Data\SeismoConfig;
@@ -13,7 +13,6 @@ use Verti\Seismo\Support\Scrubber;
 final class RequestCollector
 {
     public function __construct(
-        private readonly Application $app,
         private readonly Scrubber $scrubber,
     ) {}
 
@@ -23,11 +22,14 @@ final class RequestCollector
             return null;
         }
 
-        if (! $this->app->bound('request')) {
+        // Resolve from the active container so Octane's cloned sandbox request is always read.
+        $container = Container::getInstance();
+
+        if (! $container->bound('request')) {
             return null;
         }
 
-        $request = $this->app->make('request');
+        $request = $container->make('request');
 
         if (! $request instanceof Request) {
             return null;

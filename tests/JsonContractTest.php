@@ -189,9 +189,30 @@ final class JsonContractTest extends TestCase
 
         $body = json_decode($recorded[0][0]->body(), true, 512, JSON_THROW_ON_ERROR);
         $this->assertSame('log', $body['type']);
-        $this->assertSame('WARNING', $body['level']);
+        $this->assertSame('WARN', $body['level']);
         $this->assertSame('Slow external response', $body['message']);
         $this->assertSame(['duration_ms' => 4200], $body['context']);
+    }
+
+    public function test_log_levels_are_normalized_to_ingest_v1_contract(): void
+    {
+        Http::fake([
+            'https://seismo.example.com/api/v1/ingest' => Http::response([], 202),
+        ]);
+
+        Seismo::warning('Warn via helper');
+        Seismo::log('WARNING', 'Warn via raw WARNING');
+        Seismo::log('CRITICAL', 'Critical error');
+        Seismo::log('ALERT', 'Alert error');
+        Seismo::log('EMERGENCY', 'Emergency error');
+        Seismo::log('NOTICE', 'Notice info');
+        Seismo::log('DEBUG', 'Debug info');
+
+        $levels = Http::recorded()
+            ->map(static fn (array $pair): string => json_decode($pair[0]->body(), true, 512, JSON_THROW_ON_ERROR)['level'])
+            ->all();
+
+        $this->assertSame(['WARN', 'WARN', 'ERROR', 'ERROR', 'ERROR', 'INFO', 'INFO'], $levels);
     }
 
     public function test_permanent_http_errors_are_not_saved_to_outbox(): void

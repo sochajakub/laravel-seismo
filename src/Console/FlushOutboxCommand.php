@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Verti\Seismo\Console;
 
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\Log;
 use Throwable;
+use Verti\Seismo\Data\SeismoConfig;
 use Verti\Seismo\Outbox\OutboxRepository;
 use Verti\Seismo\SeismoClient;
 use Verti\Seismo\Transport\CircuitBreaker;
@@ -67,7 +67,26 @@ final class FlushOutboxCommand extends Command
                         return self::SUCCESS;
                     }
 
-                    $this->logPermanentRejection($result->httpStatus, $result->error, count($ids));
+                    if (count($ids) > 1) {
+                        $aborted = $this->flushIndividually(
+                            $ids,
+                            $payloads,
+                            $config,
+                            $client,
+                            $outbox,
+                            $circuitBreaker,
+                            $httpClient,
+                            $sentTotal,
+                        );
+
+                        if ($aborted) {
+                            return self::SUCCESS;
+                        }
+
+                        continue;
+                    }
+
+                    $this->logPermanentRejection($client, $result->httpStatus, $result->error, 1);
                     $outbox->deleteByIds($ids, $config);
                 }
 
@@ -80,10 +99,50 @@ final class FlushOutboxCommand extends Command
 
             return self::SUCCESS;
         } catch (Throwable $e) {
-            $this->logInternalError('seismo:flush failed safely: '.$e->getMessage());
+            $client->logInternalWarning('seismo:flush failed safely: '.$e->getMessage());
 
             return self::SUCCESS;
         }
+    }
+
+    /**
+     * @param  list<int>  $ids
+     * @param  list<string>  $payloads
+     */
+    private function flushIndividually(
+        array $ids,
+        array $payloads,
+        SeismoConfig $config,
+        SeismoClient $client,
+        OutboxRepository $outbox,
+        CircuitBreaker $circuitBreaker,
+        SeismoHttpClient $httpClient,
+        int &$sentTotal,
+    ): bool {
+        foreach ($ids as $index => $id) {
+            $result = $httpClient->sendRawSingle($payloads[$index], $config, $config->batchTimeout);
+
+            if ($result->isSuccess()) {
+                $circuitBreaker->recordSuccess($config);
+                $outbox->deleteByIds([$id], $config);
+                $sentTotal++;
+
+                continue;
+            }
+
+            if ($result->isRetryable()) {
+                $circuitBreaker->recordFailure($config);
+                $outbox->incrementAttempts(array_slice($ids, $index), $config);
+                $this->warn('Seismo API unavailable during individual fallback; aborting remaining events.');
+
+                return true;
+            }
+
+            $this->logPermanentRejection($client, $result->httpStatus, $result->error, 1);
+            $outbox->deleteByIds([$id], $config);
+        }
+
+        return false;
     }
 
     /**
@@ -123,22 +182,13 @@ final class FlushOutboxCommand extends Command
         return $batches;
     }
 
-    private function logPermanentRejection(?int $status, ?string $error, int $count): void
+    private function logPermanentRejection(SeismoClient $client, ?int $status, ?string $error, int $count): void
     {
-        $this->logInternalError(sprintf(
+        $client->logInternalWarning(sprintf(
             'Dropping %d permanently rejected outbox event(s) (HTTP %s): %s',
             $count,
             $status ?? 'unknown',
             $error ?? 'permanent failure',
         ));
-    }
-
-    private function logInternalError(string $message): void
-    {
-        try {
-            Log::warning('[Seismo] '.$message);
-        } catch (Throwable) {
-            @error_log('[Seismo] '.$message);
-        }
     }
 }

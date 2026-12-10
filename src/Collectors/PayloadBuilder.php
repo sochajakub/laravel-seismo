@@ -7,6 +7,7 @@ namespace Verti\Seismo\Collectors;
 use Carbon\CarbonImmutable;
 use DateTimeImmutable;
 use DateTimeZone;
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\Str;
 use Throwable;
@@ -34,7 +35,7 @@ final class PayloadBuilder
      */
     public function buildExceptionPayload(Throwable $exception, array $context, SeismoConfig $config): EventPayload
     {
-        $source = $this->contextTracker->detectSource($this->app);
+        $source = $this->contextTracker->detectSource($this->currentApp());
         [$timezone, $utcOffset] = $this->resolveTimezone($config->serverTimezone);
 
         $breadcrumbs = $this->breadcrumbs->all();
@@ -66,7 +67,7 @@ final class PayloadBuilder
      */
     public function buildLogPayload(string $level, string $message, array $context, SeismoConfig $config): EventPayload
     {
-        $source = $this->contextTracker->detectSource($this->app);
+        $source = $this->contextTracker->detectSource($this->currentApp());
         [$timezone, $utcOffset] = $this->resolveTimezone($config->serverTimezone);
 
         return new EventPayload(
@@ -79,9 +80,25 @@ final class PayloadBuilder
             host: $this->resolveHost(),
             environment: $this->environmentCollector->collect($config, $source, includePeakMemory: false),
             context: $this->scrubber->scrubArray($context, $config),
-            level: strtoupper($level),
+            level: $this->normalizeLogLevel($level),
             message: $this->scrubber->truncateString($message),
         );
+    }
+
+    public function normalizeLogLevel(string $level): string
+    {
+        return match (strtoupper(trim($level))) {
+            'WARN', 'WARNING' => 'WARN',
+            'ERROR', 'CRITICAL', 'ALERT', 'EMERGENCY' => 'ERROR',
+            default => 'INFO',
+        };
+    }
+
+    private function currentApp(): Application
+    {
+        $instance = Container::getInstance();
+
+        return $instance instanceof Application ? $instance : $this->app;
     }
 
     /**

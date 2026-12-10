@@ -1,4 +1,4 @@
-# verti/laravel-seismo
+# sochajakub/laravel-seismo
 
 Lightweight, resilient Laravel client package for **Verti Seismo** (error tracking & application logs).
 
@@ -17,7 +17,7 @@ Built for **Laravel Octane (FrankenPHP)**, **Horizon**, **PHP-FPM**, and **Larav
 ## Installation
 
 ```bash
-composer require verti/laravel-seismo
+composer require sochajakub/laravel-seismo
 ```
 
 Publish the configuration file and the `seismo_outbox` migration:

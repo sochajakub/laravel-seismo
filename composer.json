@@ -1,5 +1,5 @@
 {
-    "name": "verti/laravel-seismo",
+    "name": "sochajakub/laravel-seismo",
     "description": "Lightweight, resilient Laravel client for Verti Seismo (error tracking and application logs).",
     "keywords": [
         "laravel",

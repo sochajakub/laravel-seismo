@@ -8,6 +8,7 @@ final readonly class ExceptionData
 {
     /**
      * @param  list<StackFrame>  $frames
+     * @param  list<PreviousExceptionData>  $previous
      */
     public function __construct(
         public string $class,
@@ -16,6 +17,7 @@ final readonly class ExceptionData
         public string $file,
         public int $line,
         public array $frames,
+        public array $previous = [],
     ) {}
 
     /**
@@ -25,12 +27,13 @@ final readonly class ExceptionData
      *     code: int,
      *     file: string,
      *     line: int,
-     *     frames: list<array<string, mixed>>
+     *     frames: list<array<string, mixed>>,
+     *     previous?: list<array<string, mixed>>
      * }
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'class' => $this->class,
             'message' => $this->message,
             'code' => $this->code,
@@ -41,5 +44,14 @@ final readonly class ExceptionData
                 $this->frames,
             ),
         ];
+
+        if ($this->previous !== []) {
+            $data['previous'] = array_map(
+                static fn (PreviousExceptionData $item): array => $item->toArray(),
+                $this->previous,
+            );
+        }
+
+        return $data;
     }
 }

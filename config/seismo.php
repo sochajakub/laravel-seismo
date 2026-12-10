@@ -47,6 +47,27 @@ return [
         'logs' => true,
     ],
 
+    'privacy' => [
+        'query_bindings' => false,
+    ],
+
+    'request' => [
+        'headers' => false,
+        'redact_headers' => [
+            'authorization',
+            'cookie',
+            'proxy-authorization',
+            'x-auth-token',
+            'x-xsrf-token',
+            'x-csrf-token',
+        ],
+    ],
+
+    'exceptions' => [
+        'include_previous' => false,
+        'max_previous_depth' => 5,
+    ],
+
     'scrub_fields' => [
         'password',
         'password_confirmation',

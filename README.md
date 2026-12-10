@@ -47,6 +47,39 @@ SEISMO_CACHE_STORE=
 SEISMO_OUTBOX_CONNECTION=
 ```
 
+### Extended Diagnostics (Opt-In)
+
+By default, Seismo strips SQL bindings, omits HTTP request headers, and reports only the top-level exception. For private Seismo instances where full diagnostics are desired, enable these options in `config/seismo.php`:
+
+```php
+'privacy' => [
+    // Include bound SQL values in QueryException messages, THROW breadcrumbs,
+    // and QUERY breadcrumbs (long values are truncated).
+    'query_bindings' => false,
+],
+
+'request' => [
+    // Include incoming HTTP request headers on exception events.
+    'headers' => false,
+    // Case-insensitive header names always replaced with [REDACTED].
+    // Remaining headers are also scrubbed using `scrub_fields`.
+    'redact_headers' => [
+        'authorization',
+        'cookie',
+        'proxy-authorization',
+        'x-auth-token',
+        'x-xsrf-token',
+        'x-csrf-token',
+    ],
+],
+
+'exceptions' => [
+    // Include the getPrevious() exception chain (class, message, code, file, line).
+    'include_previous' => false,
+    'max_previous_depth' => 5,
+],
+```
+
 ## Usage
 
 ### Reporting Exceptions

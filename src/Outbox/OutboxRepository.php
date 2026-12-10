@@ -22,7 +22,7 @@ final class OutboxRepository
         $currentCount = $this->count($config);
 
         if ($currentCount >= $config->outboxMaxRows) {
-            if ($payload->type === 'log' && in_array($payload->level, ['INFO', 'DEBUG'], true)) {
+            if ($payload->type === 'log') {
                 return false;
             }
 

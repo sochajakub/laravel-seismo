@@ -114,6 +114,28 @@ final readonly class SeismoConfig
 
     public function isConfigured(): bool
     {
-        return $this->enabled && $this->endpoint !== '' && $this->apiKey !== '';
+        return $this->enabled && $this->hasSafeEndpoint() && $this->apiKey !== '';
+    }
+
+    public function hasSafeEndpoint(): bool
+    {
+        if ($this->endpoint === '') {
+            return false;
+        }
+
+        $parts = parse_url($this->endpoint);
+
+        if ($parts === false || ! isset($parts['scheme'], $parts['host'])) {
+            return false;
+        }
+
+        $scheme = strtolower($parts['scheme']);
+        $host = strtolower($parts['host']);
+
+        if ($scheme === 'https') {
+            return true;
+        }
+
+        return $scheme === 'http' && in_array($host, ['localhost', '127.0.0.1', '::1'], true);
     }
 }

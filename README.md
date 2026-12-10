@@ -86,12 +86,17 @@ You can also configure a Laravel log channel using the `seismo` driver in `confi
 ],
 ```
 
+> **Note:** Do not include the `seismo` channel in your default `stack` channel if you also call `Seismo::report($e)` in the exception handler — otherwise unhandled exceptions will be reported twice. Avoid setting the `seismo` channel to `info`/`debug` inside high-throughput queue loops, as each log entry is delivered synchronously in `QUEUE`/`CLI` mode.
+
 ### Flushing the Outbox
 
 Schedule the `seismo:flush` command every minute (in `routes/console.php` or `app/Console/Kernel.php`):
 
 ```php
-$schedule->command('seismo:flush')->everyMinute()->withoutOverlapping(5);
+$schedule->command('seismo:flush')
+    ->everyMinute()
+    ->onOneServer()
+    ->withoutOverlapping(5);
 ```
 
 ## Testing & Code Style

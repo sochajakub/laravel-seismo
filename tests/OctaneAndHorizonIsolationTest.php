@@ -273,4 +273,33 @@ final class OctaneAndHorizonIsolationTest extends TestCase
 
         Event::dispatch('Laravel\Octane\Events\RequestTerminated');
     }
+
+    public function test_sync_queue_job_inside_http_request_preserves_http_breadcrumbs_and_source(): void
+    {
+        Http::fake([
+            'https://seismo.example.com/api/v1/ingest' => Http::response([], 202),
+        ]);
+
+        $job = $this->createStub(Job::class);
+
+        Event::dispatch('Laravel\Octane\Events\RequestReceived');
+        Seismo::addBreadcrumb('ROUTE', 'POST /api/v1/checkout');
+
+        // dispatchSync() dispatches JobProcessing/JobProcessed with connectionName === 'sync'.
+        Event::dispatch(new JobProcessing('sync', $job));
+        Event::dispatch(new JobProcessed('sync', $job));
+
+        Seismo::report(new RuntimeException('Post-sync HTTP error'));
+
+        // Must still defer to terminating() as HTTP and keep earlier HTTP breadcrumbs.
+        $this->assertCount(0, Http::recorded());
+        $this->app->terminate();
+
+        $this->assertCount(1, Http::recorded());
+        $body = json_decode(Http::recorded()[0][0]->body(), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame('HTTP', $body['source']);
+        $this->assertContains('POST /api/v1/checkout', array_column($body['breadcrumbs'], 'message'));
+
+        Event::dispatch('Laravel\Octane\Events\RequestTerminated');
+    }
 }

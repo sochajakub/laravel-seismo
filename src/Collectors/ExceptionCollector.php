@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Verti\Seismo\Collectors;
 
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Database\QueryException;
 use Throwable;
 use Verti\Seismo\Data\ExceptionData;
 use Verti\Seismo\Data\StackFrame;
@@ -71,12 +72,24 @@ final class ExceptionCollector
 
         return new ExceptionData(
             class: $exception::class,
-            message: $this->scrubber->truncateString($exception->getMessage(), self::MAX_MESSAGE_BYTES),
+            message: $this->scrubber->truncateString(self::sanitizeExceptionMessage($exception), self::MAX_MESSAGE_BYTES),
             code: is_int($exception->getCode()) ? $exception->getCode() : (int) $exception->getCode(),
             file: $relFile,
             line: $line,
             frames: $frames,
         );
+    }
+
+    public static function sanitizeExceptionMessage(Throwable $exception): string
+    {
+        // QueryException::getMessage() interpolates bound values; keep only the PDO error and SQL template.
+        if ($exception instanceof QueryException) {
+            $pdoMessage = $exception->getPrevious()?->getMessage() ?? 'Database query failed';
+
+            return sprintf('%s (SQL: %s)', $pdoMessage, $exception->getSql());
+        }
+
+        return $exception->getMessage();
     }
 
     private function buildFrame(

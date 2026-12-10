@@ -124,13 +124,21 @@ final class SeismoServiceProvider extends ServiceProvider
             $container->make(ContextTracker::class)->leaveHttpRequest();
         });
 
-        $events->listen(JobProcessing::class, function (): void {
+        $events->listen(JobProcessing::class, function (JobProcessing $event): void {
+            if ($event->connectionName === 'sync') {
+                return;
+            }
+
             $container = Container::getInstance();
             $container->make(BreadcrumbBuffer::class)->reset();
             $container->make(ContextTracker::class)->enterQueueJob();
         });
 
-        $events->listen(JobProcessed::class, function (): void {
+        $events->listen(JobProcessed::class, function (JobProcessed $event): void {
+            if ($event->connectionName === 'sync') {
+                return;
+            }
+
             $container = Container::getInstance();
             $container->make(BreadcrumbBuffer::class)->reset();
             $container->make(ContextTracker::class)->leaveQueueJob();
@@ -163,7 +171,8 @@ final class SeismoServiceProvider extends ServiceProvider
             }
 
             $method = strtoupper($event->request->method());
-            $path = '/'.ltrim($event->request->path(), '/');
+            $routeUri = $event->route->uri();
+            $path = '/'.ltrim($routeUri !== '' ? $routeUri : $event->request->path(), '/');
 
             $container->make(BreadcrumbBuffer::class)->record('ROUTE', sprintf('%s %s', $method, $path));
         });

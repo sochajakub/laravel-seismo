@@ -61,7 +61,6 @@ final class FlushOutboxCommand extends Command
 
                     if ($result->isRetryable()) {
                         $circuitBreaker->recordFailure($config);
-                        $outbox->incrementAttempts($ids, $config);
                         $this->warn('Seismo API unavailable during flush; aborting remaining batches.');
 
                         return self::SUCCESS;
@@ -132,7 +131,6 @@ final class FlushOutboxCommand extends Command
 
             if ($result->isRetryable()) {
                 $circuitBreaker->recordFailure($config);
-                $outbox->incrementAttempts(array_slice($ids, $index), $config);
                 $this->warn('Seismo API unavailable during individual fallback; aborting remaining events.');
 
                 return true;

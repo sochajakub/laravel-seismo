@@ -132,13 +132,28 @@ final class Scrubber
     private function shouldScrubKey(string $key, array $patterns): bool
     {
         $normalized = strtolower(str_replace('-', '_', $key));
+        $segments = explode('_', $normalized);
 
         foreach ($patterns as $pattern) {
             if ($pattern === '') {
                 continue;
             }
 
-            if ($normalized === $pattern || str_contains($normalized, $pattern)) {
+            if ($normalized === $pattern) {
+                return true;
+            }
+
+            // Short patterns (e.g. pin, otp, pwd) match whole key segments to avoid
+            // redacting unrelated fields like shipping_address.
+            if (strlen($pattern) <= 3) {
+                if (in_array($pattern, $segments, true)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (str_contains($normalized, $pattern)) {
                 return true;
             }
         }

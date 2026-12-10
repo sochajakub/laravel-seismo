@@ -91,8 +91,9 @@ final class FlushOutboxCommandTest extends TestCase
         $outbox = $this->app->make(OutboxRepository::class);
         $this->assertSame(120, $outbox->count($client->config()));
 
-        $incrementedCount = DB::table('seismo_outbox')->where('attempts', 1)->count();
-        $this->assertSame(50, $incrementedCount);
+        // Retryable API outages must not burn attempts so ttl_hours (24h) governs retention.
+        $incrementedCount = DB::table('seismo_outbox')->where('attempts', '>', 0)->count();
+        $this->assertSame(0, $incrementedCount);
     }
 
     public function test_handles_database_outage_gracefully_without_throwing(): void
@@ -168,6 +169,33 @@ final class FlushOutboxCommandTest extends TestCase
         $this->artisan('seismo:flush')->assertExitCode(0);
 
         $this->assertCount(0, Http::recorded());
+    }
+
+    public function test_full_outbox_drops_warning_logs_to_preserve_exceptions(): void
+    {
+        Http::fake([
+            'https://seismo.example.com/api/v1/ingest' => static function (): never {
+                throw new ConnectionException('Seismo down');
+            },
+        ]);
+
+        config()->set('seismo.outbox.max_rows', 2);
+
+        $client = $this->app->make(SeismoClient::class);
+        $outbox = $this->app->make(OutboxRepository::class);
+
+        $client->report(new \RuntimeException('Critical exception 1'));
+        $client->report(new \RuntimeException('Critical exception 2'));
+        $client->warning('Warning log that must not evict exceptions');
+
+        $this->assertSame(2, $outbox->count($client->config()));
+
+        $types = DB::table('seismo_outbox')
+            ->pluck('payload')
+            ->map(static fn (string $json): string => json_decode($json, true, 512, JSON_THROW_ON_ERROR)['type'])
+            ->all();
+
+        $this->assertSame(['exception', 'exception'], $types);
     }
 
     /**

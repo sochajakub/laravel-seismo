@@ -126,7 +126,7 @@ final class PayloadBuilder
     private function formatThrowMessage(Throwable $exception): string
     {
         $shortClass = class_basename($exception::class);
-        $message = trim($exception->getMessage());
+        $message = trim(ExceptionCollector::sanitizeExceptionMessage($exception));
 
         if ($message === '') {
             return $shortClass;

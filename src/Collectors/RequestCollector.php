@@ -37,9 +37,12 @@ final class RequestCollector
 
         $payload = $this->scrubber->scrubArray($request->all(), $config);
 
+        $routeUri = $request->route()?->uri();
+        $endpoint = '/'.ltrim(is_string($routeUri) && $routeUri !== '' ? $routeUri : $request->path(), '/');
+
         return new RequestData(
             method: strtoupper($request->method()),
-            endpoint: '/'.ltrim($request->path(), '/'),
+            endpoint: $endpoint,
             client: $this->resolveClient($request, $config),
             payload: $payload,
         );

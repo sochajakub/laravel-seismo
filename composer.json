@@ -1,0 +1,61 @@
+{
+    "name": "verti/seismo-laravel",
+    "description": "Lightweight, resilient Laravel client for Verti Seismo (error tracking and application logs).",
+    "keywords": [
+        "laravel",
+        "octane",
+        "frankenphp",
+        "horizon",
+        "error-tracking",
+        "logging",
+        "monitoring",
+        "seismo"
+    ],
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.4",
+        "guzzlehttp/guzzle": "^7.8",
+        "illuminate/cache": "^11.0|^12.0|^13.0",
+        "illuminate/console": "^11.0|^12.0|^13.0",
+        "illuminate/database": "^11.0|^12.0|^13.0",
+        "illuminate/http": "^11.0|^12.0|^13.0",
+        "illuminate/log": "^11.0|^12.0|^13.0",
+        "illuminate/queue": "^11.0|^12.0|^13.0",
+        "illuminate/support": "^11.0|^12.0|^13.0"
+    },
+    "require-dev": {
+        "laravel/pint": "^1.20",
+        "orchestra/testbench": "^9.0|^10.0|^11.0",
+        "phpunit/phpunit": "^11.0|^12.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Verti\\Seismo\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Verti\\Seismo\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Verti\\Seismo\\SeismoServiceProvider"
+            ],
+            "aliases": {
+                "Seismo": "Verti\\Seismo\\Facades\\Seismo"
+            }
+        }
+    },
+    "scripts": {
+        "test": "vendor/bin/phpunit",
+        "pint": "vendor/bin/pint"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

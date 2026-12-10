@@ -1,0 +1,27 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Verti\Seismo\Facades;
+
+use Illuminate\Support\Facades\Facade;
+use Throwable;
+use Verti\Seismo\SeismoClient;
+
+/**
+ * @method static void report(Throwable $exception, array<string, mixed> $context = [])
+ * @method static void log(string $level, string $message, array<string, mixed> $context = [])
+ * @method static void info(string $message, array<string, mixed> $context = [])
+ * @method static void warning(string $message, array<string, mixed> $context = [])
+ * @method static void error(string $message, array<string, mixed> $context = [])
+ * @method static void addBreadcrumb(string $type, string $message, ?float $durationMs = null)
+ *
+ * @see SeismoClient
+ */
+final class Seismo extends Facade
+{
+    protected static function getFacadeAccessor(): string
+    {
+        return SeismoClient::class;
+    }
+}

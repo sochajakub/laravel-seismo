@@ -1,0 +1,68 @@
+<?php
+
+declare(strict_types=1);
+
+return [
+    'enabled' => (bool) env('SEISMO_ENABLED', false),
+    'endpoint' => (string) env('SEISMO_ENDPOINT', ''),
+    'api_key' => (string) env('SEISMO_API_KEY', ''),
+
+    'version_file' => env('SEISMO_VERSION_FILE', '.deploy/current-version'),
+    'server_timezone' => env('SEISMO_SERVER_TIMEZONE', env('APP_SERVER_TIMEZONE', env('APP_TIMEZONE', 'UTC'))),
+
+    'client_headers' => [
+        'platform' => 'X-App-Platform',
+        'version' => 'X-App-Version',
+        'fallback_user_agent' => false,
+    ],
+
+    'http' => [
+        'connect_timeout' => 0.5,
+        'timeout' => 1.5,
+        'batch_timeout' => 5.0,
+    ],
+
+    'circuit_breaker' => [
+        'cache_store' => env('SEISMO_CACHE_STORE'), // null = default app cache store
+        'failure_threshold' => 3,
+        'cooldown_seconds' => 30,
+    ],
+
+    'outbox' => [
+        'enabled' => true,
+        'connection' => env('SEISMO_OUTBOX_CONNECTION'), // null = default DB connection
+        'table' => 'seismo_outbox',
+        'max_rows' => 5000,
+        'ttl_hours' => 24,
+        'batch_size' => 50,
+        'max_attempts' => 20,
+    ],
+
+    'breadcrumbs' => [
+        'enabled' => true,
+        'max_items' => 30,
+        'queries' => true,
+        'queries_in_cli' => false,
+        'http_client' => true,
+        'logs' => true,
+    ],
+
+    'scrub_fields' => [
+        'password',
+        'password_confirmation',
+        'current_password',
+        'token',
+        'jwt',
+        'secret',
+        'api_key',
+        'authorization',
+        'signature',
+        'card_number',
+        'cvv',
+        'credit_card',
+    ],
+
+    'dont_report' => [
+        // Exception classes ignored by Seismo in addition to the application's exception handler.
+    ],
+];

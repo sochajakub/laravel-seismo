@@ -1,0 +1,106 @@
+# verti/seismo-laravel
+
+Lightweight, resilient Laravel client package for **Verti Seismo** (error tracking & application logs).
+
+Built for **Laravel Octane (FrankenPHP)**, **Horizon**, **PHP-FPM**, and **Laravel Cloud**:
+- Zero-impact HTTPS delivery (`app()->terminating()` for `HTTP`, immediate for `QUEUE` and `CLI`)
+- Cache-backed circuit breaker + MySQL outbox fallback (`php artisan seismo:flush`)
+- Octane & Horizon-safe breadcrumbs ring buffer (routes, SQL templates without bindings, outgoing HTTP without query strings, logs)
+- Automatic recursive payload scrubbing and flexible per-project environment metadata
+- Strict PHP 8.4+ typed readonly DTOs
+
+## Requirements
+
+- PHP `^8.4`
+- Laravel `11.x`, `12.x`, or `13.x`
+
+## Installation
+
+```bash
+composer require verti/seismo-laravel
+```
+
+Publish the configuration file and the `seismo_outbox` migration:
+
+```bash
+php artisan vendor:publish --tag=seismo-config
+php artisan vendor:publish --tag=seismo-migrations
+php artisan migrate
+```
+
+## Configuration
+
+Add the following variables to your `.env`:
+
+```env
+SEISMO_ENABLED=true
+SEISMO_ENDPOINT=https://seismo.example.com
+SEISMO_API_KEY=your-target-api-key
+```
+
+Optional environment variables:
+
+```env
+SEISMO_VERSION_FILE=.deploy/current-version
+SEISMO_SERVER_TIMEZONE=UTC
+SEISMO_CACHE_STORE=
+SEISMO_OUTBOX_CONNECTION=
+```
+
+## Usage
+
+### Reporting Exceptions
+
+Call `Seismo::report($e)` inside your application's exception handler (`bootstrap/app.php` or `app/Exceptions/Handler.php`):
+
+```php
+use Verti\Seismo\Facades\Seismo;
+
+$exceptions->reportable(function (Throwable $e): void {
+    Seismo::report($e);
+});
+```
+
+### Application Logs
+
+Send structured application logs from anywhere in your codebase:
+
+```php
+use Verti\Seismo\Facades\Seismo;
+
+Seismo::info('Matchmaking finished', [
+    'pairs_matched' => 412,
+    'unmatched' => 3,
+]);
+
+Seismo::warning('Slow upstream response detected', ['duration_ms' => 4200]);
+Seismo::error('Failed to parse external webhook', ['provider' => 'acme']);
+```
+
+You can also configure a Laravel log channel using the `seismo` driver in `config/logging.php`:
+
+```php
+'seismo' => [
+    'driver' => 'seismo',
+    'level' => env('LOG_LEVEL', 'warning'),
+],
+```
+
+### Flushing the Outbox
+
+Schedule the `seismo:flush` command every minute (in `routes/console.php` or `app/Console/Kernel.php`):
+
+```php
+$schedule->command('seismo:flush')->everyMinute()->withoutOverlapping(5);
+```
+
+## Testing & Code Style
+
+```bash
+./vendor/bin/phpunit
+./vendor/bin/pint
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

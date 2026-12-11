@@ -158,6 +158,8 @@ final class SeismoServiceProvider extends ServiceProvider
             $container->make(BreadcrumbBuffer::class)->reset();
             $container->make(ContextTracker::class)->enterHttpRequest();
             $container->make(TelemetryTracker::class)->resetRequest(microtime(true), explicit: true);
+            // Under Octane the worker serves many requests, so without this memory_mb would be the peak of the whole worker
+            memory_reset_peak_usage();
         });
 
         $events->listen('Laravel\Octane\Events\RequestTerminated', function (): void {

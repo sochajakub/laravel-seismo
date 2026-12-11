@@ -7,6 +7,7 @@ namespace Verti\Seismo\Tests;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
@@ -282,6 +283,22 @@ final class RequestTelemetryTest extends TestCase
         $this->assertTrue(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000014', 200, 30.0, $totals, 0.1));
         $this->assertFalse(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000014', 200, 30.0, $totals, 0.0));
         $this->assertTrue(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000014', 500, 30.0, $totals, 0.0));
+    }
+
+    public function test_octane_request_reports_its_own_peak_memory_not_the_workers(): void
+    {
+        Route::get('/api/v1/light', static fn () => response()->json(['ok' => true]));
+
+        $previousRequest = str_repeat('x', 64 * 1048576);
+        unset($previousRequest);
+
+        Event::dispatch('Laravel\Octane\Events\RequestReceived');
+        $this->get('/api/v1/light')->assertOk();
+        $this->app->terminate();
+
+        $events = $this->buffer->decoded(RedisTelemetryBuffer::requestsKey());
+        $this->assertCount(1, $events);
+        $this->assertLessThan(round(memory_get_usage(true) / 1048576, 1) + 32.0, $events[0]['memory_mb']);
     }
 
     public function test_query_offset_uses_tracker_start_time(): void

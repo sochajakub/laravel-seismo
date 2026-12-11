@@ -265,4 +265,29 @@ final class RequestTelemetryTest extends TestCase
         $this->assertCount(1, $events);
         $this->assertSame('/api/play', $events[0]['route']);
     }
+
+    public function test_timeline_sample_rate_controls_span_inclusion(): void
+    {
+        $totals = new \Verti\Seismo\Data\TelemetryTotals(dbCount: 1, dbMs: 5.0);
+
+        // Unsampled under default 0.1 (fnv1a32 % 10 === 4), included when sample_rate is 1.0.
+        $this->assertFalse(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000001', 200, 30.0, $totals, 0.1));
+        $this->assertTrue(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000001', 200, 30.0, $totals, 1.0));
+
+        // Sampled under default 0.1 (fnv1a32 % 10 === 0), excluded when sample_rate is 0.0 (forced rules still apply).
+        $this->assertTrue(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000014', 200, 30.0, $totals, 0.1));
+        $this->assertFalse(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000014', 200, 30.0, $totals, 0.0));
+        $this->assertTrue(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000014', 500, 30.0, $totals, 0.0));
+    }
+
+    public function test_query_offset_uses_tracker_start_time(): void
+    {
+        $tracker = new TelemetryTracker(microtime(true) - 0.15);
+        $tracker->activeSession()->recordQuery('select 1', 50.0);
+
+        $spans = $tracker->activeSession()->spans();
+        $this->assertCount(1, $spans);
+        $this->assertGreaterThan(50.0, $spans[0]->offsetMs);
+        $this->assertLessThan(150.0, $spans[0]->offsetMs);
+    }
 }

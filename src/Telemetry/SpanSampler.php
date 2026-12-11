@@ -21,6 +21,7 @@ final class SpanSampler
         int $status,
         float $durationMs,
         TelemetryTotals $totals,
+        float $sampleRate = 0.1,
     ): bool {
         if ($status >= 500) {
             return true;
@@ -38,6 +39,16 @@ final class SpanSampler
             return true;
         }
 
-        return ((int) hexdec(hash('fnv1a32', $eventId))) % self::SAMPLE_MODULO === 0;
+        if ($sampleRate >= 1.0) {
+            return true;
+        }
+
+        if ($sampleRate <= 0.0) {
+            return false;
+        }
+
+        $stride = max(1, min(255, (int) round(1.0 / $sampleRate)));
+
+        return ((int) hexdec(hash('fnv1a32', $eventId))) % $stride === 0;
     }
 }

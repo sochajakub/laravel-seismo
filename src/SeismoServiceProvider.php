@@ -76,7 +76,15 @@ final class SeismoServiceProvider extends ServiceProvider
 
         // Request/job-scoped services ensure Octane's cloned $sandbox never shares mutable state.
         $this->app->scoped(ContextTracker::class);
-        $this->app->scoped(TelemetryTracker::class);
+        $this->app->scoped(TelemetryTracker::class, static function ($app): TelemetryTracker {
+            // Outside Octane the tracker is resolved lazily on the first span; anchor it to LARAVEL_START
+            // so span offsets match the request duration instead of clamping to 0.0 ms.
+            $startedAt = defined('LARAVEL_START') && ! $app->runningUnitTests()
+                ? (float) LARAVEL_START
+                : null;
+
+            return new TelemetryTracker($startedAt);
+        });
 
         $this->app->scoped(BreadcrumbBuffer::class, function ($app): BreadcrumbBuffer {
             $maxItems = (int) $app['config']->get('seismo.breadcrumbs.max_items', 30);

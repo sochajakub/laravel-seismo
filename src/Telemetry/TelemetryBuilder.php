@@ -127,7 +127,7 @@ final class TelemetryBuilder
         $id = $eventId ?? Str::uuid7()->toString();
         $totals = $session->totals();
         $duration = round(max(0.0, $durationMs), 2);
-        $includeSpans = SpanSampler::shouldIncludeSpans($id, $status, $duration, $totals);
+        $includeSpans = SpanSampler::shouldIncludeSpans($id, $status, $duration, $totals, $config->requestsTimelineSampleRate);
         [$timezone, $utcOffset] = $this->resolveTimezone($config->serverTimezone);
 
         return new RequestEventPayload(

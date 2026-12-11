@@ -15,6 +15,8 @@ use Verti\Seismo\Collectors\PayloadBuilder;
 use Verti\Seismo\Data\EventPayload;
 use Verti\Seismo\Data\SeismoConfig;
 use Verti\Seismo\Outbox\OutboxRepository;
+use Verti\Seismo\Telemetry\TelemetryGate;
+use Verti\Seismo\Telemetry\TelemetryTracker;
 use Verti\Seismo\Transport\CircuitBreaker;
 use Verti\Seismo\Transport\SeismoHttpClient;
 
@@ -138,6 +140,36 @@ final class SeismoClient
             $this->breadcrumbs->record($type, $message, $durationMs);
         } catch (Throwable) {
             // Never fail application logic from breadcrumb recording.
+        }
+    }
+
+    /**
+     * Times the callback as a STEP span of the current request or command; a step inside a step is labelled `Parent › Child`.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $callback
+     * @return T
+     */
+    public function step(string $label, callable $callback): mixed
+    {
+        $session = null;
+
+        try {
+            $container = Container::getInstance();
+
+            if (TelemetryGate::allows($container, $this->app)) {
+                $session = $container->make(TelemetryTracker::class)->activeSession();
+                $session->startStep($label);
+            }
+        } catch (Throwable) {
+            // Never fail application logic from step recording.
+        }
+
+        try {
+            return $callback();
+        } finally {
+            $session?->finishStep();
         }
     }
 

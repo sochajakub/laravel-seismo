@@ -272,7 +272,7 @@ final class RequestTelemetryTest extends TestCase
 
     public function test_timeline_sample_rate_controls_span_inclusion(): void
     {
-        $totals = new \Verti\Seismo\Data\TelemetryTotals(dbCount: 1, dbMs: 5.0);
+        $totals = new TelemetryTotals(dbCount: 1, dbMs: 5.0);
 
         // Unsampled under default 0.1 (fnv1a32 % 10 === 4), included when sample_rate is 1.0.
         $this->assertFalse(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000001', 200, 30.0, $totals, 0.1));

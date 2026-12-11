@@ -37,6 +37,9 @@ final class TelemetrySession
     /** @var array<int, float> */
     private array $pendingMail = [];
 
+    /** @var list<array{index: ?int, startedAt: float, label: string}> */
+    private array $openSteps = [];
+
     public function __construct(
         public float $startedAt,
         private readonly int $maxSpans,
@@ -208,6 +211,43 @@ final class TelemetrySession
         ));
     }
 
+    /**
+     * Reserves the span slot at the start, so the list stays in start order although the step ends after its queries.
+     */
+    public function startStep(string $label): void
+    {
+        if ($this->ignored) {
+            return;
+        }
+
+        if ($this->openSteps !== []) {
+            $label = $this->openSteps[array_key_last($this->openSteps)]['label'].' › '.$label;
+        }
+
+        $now = microtime(true);
+        $index = null;
+
+        if (count($this->spans) < $this->maxSpans) {
+            $index = count($this->spans);
+            $this->spans[] = $this->stepSpan($label, $now, $now);
+        }
+
+        $this->openSteps[] = ['index' => $index, 'startedAt' => $now, 'label' => $label];
+    }
+
+    public function finishStep(): void
+    {
+        if ($this->ignored || $this->openSteps === []) {
+            return;
+        }
+
+        $step = array_pop($this->openSteps);
+
+        if ($step['index'] !== null) {
+            $this->spans[$step['index']] = $this->stepSpan($step['label'], $step['startedAt'], microtime(true));
+        }
+    }
+
     public function totals(): TelemetryTotals
     {
         return new TelemetryTotals(
@@ -237,6 +277,16 @@ final class TelemetrySession
         }
 
         $this->spans[] = $span;
+    }
+
+    private function stepSpan(string $label, float $startedAt, float $finishedAt): SpanItem
+    {
+        return new SpanItem(
+            type: 'STEP',
+            offsetMs: max(0.0, ($startedAt - $this->startedAt) * 1000.0),
+            durationMs: max(0.0, ($finishedAt - $startedAt) * 1000.0),
+            label: $label,
+        );
     }
 
     private function cacheBucket(string $op, string $key, ?string $storeName): string

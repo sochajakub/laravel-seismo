@@ -52,6 +52,7 @@ use Verti\Seismo\Telemetry\DatabaseTelemetryBuffer;
 use Verti\Seismo\Telemetry\RedisTelemetryBuffer;
 use Verti\Seismo\Telemetry\TelemetryBuffer;
 use Verti\Seismo\Telemetry\TelemetryBuilder;
+use Verti\Seismo\Telemetry\TelemetryGate;
 use Verti\Seismo\Telemetry\TelemetrySession;
 use Verti\Seismo\Telemetry\TelemetryTracker;
 use Verti\Seismo\Transport\CircuitBreaker;
@@ -638,29 +639,7 @@ final class SeismoServiceProvider extends ServiceProvider
 
     private function shouldRecordTelemetry(Container $container): bool
     {
-        if ($container->make(ContextTracker::class)->isInQueueJob()) {
-            return false;
-        }
-
-        $config = $container->make('config');
-
-        if (! (bool) $config->get('seismo.enabled', false)) {
-            return false;
-        }
-
-        $tracker = $container->make(TelemetryTracker::class);
-
-        if ($tracker->isTrackingCommand()) {
-            return (bool) $config->get('seismo.commands.enabled', true) && ! $tracker->activeSession()->ignored;
-        }
-
-        $app = $container instanceof Application ? $container : $this->app;
-
-        if ($app->runningInConsole() && ! $container->make(ContextTracker::class)->isInHttpRequest()) {
-            return false;
-        }
-
-        return (bool) $config->get('seismo.requests.enabled', true);
+        return TelemetryGate::allows($container, $this->app);
     }
 
     private function formatJobLabel(JobQueued $event): string

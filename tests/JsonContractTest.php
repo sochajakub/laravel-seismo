@@ -212,7 +212,37 @@ final class JsonContractTest extends TestCase
             ->map(static fn (array $pair): string => json_decode($pair[0]->body(), true, 512, JSON_THROW_ON_ERROR)['level'])
             ->all();
 
-        $this->assertSame(['WARN', 'WARN', 'ERROR', 'ERROR', 'ERROR', 'INFO', 'INFO'], $levels);
+        $this->assertSame(['WARN', 'WARN', 'CRITICAL', 'ALERT', 'EMERGENCY', 'INFO', 'INFO'], $levels);
+    }
+
+    public function test_severe_log_levels_keep_their_names_via_helpers_and_log_channel(): void
+    {
+        Http::fake([
+            'https://seismo.example.com/api/v1/ingest' => Http::response([], 202),
+        ]);
+
+        config()->set('logging.channels.seismo', [
+            'driver' => 'seismo',
+            'level' => 'error',
+        ]);
+
+        Seismo::error('Error via helper');
+        Seismo::critical('Critical via helper');
+        Seismo::alert('Alert via helper');
+        Seismo::emergency('Emergency via helper');
+        Log::channel('seismo')->error('Error via channel');
+        Log::channel('seismo')->critical('Critical via channel');
+        Log::channel('seismo')->alert('Alert via channel');
+        Log::channel('seismo')->emergency('Emergency via channel');
+
+        $levels = Http::recorded()
+            ->map(static fn (array $pair): string => json_decode($pair[0]->body(), true, 512, JSON_THROW_ON_ERROR)['level'])
+            ->all();
+
+        $this->assertSame(
+            ['ERROR', 'CRITICAL', 'ALERT', 'EMERGENCY', 'ERROR', 'CRITICAL', 'ALERT', 'EMERGENCY'],
+            $levels,
+        );
     }
 
     public function test_permanent_http_errors_are_not_saved_to_outbox(): void

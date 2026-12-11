@@ -101,6 +101,30 @@ final class SeismoClient
         $this->log('ERROR', $message, $context);
     }
 
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    public function critical(string $message, array $context = []): void
+    {
+        $this->log('CRITICAL', $message, $context);
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    public function alert(string $message, array $context = []): void
+    {
+        $this->log('ALERT', $message, $context);
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    public function emergency(string $message, array $context = []): void
+    {
+        $this->log('EMERGENCY', $message, $context);
+    }
+
     public function addBreadcrumb(string $type, string $message, ?float $durationMs = null): void
     {
         try {

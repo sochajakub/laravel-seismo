@@ -89,7 +89,10 @@ final class PayloadBuilder
     {
         return match (strtoupper(trim($level))) {
             'WARN', 'WARNING' => 'WARN',
-            'ERROR', 'CRITICAL', 'ALERT', 'EMERGENCY' => 'ERROR',
+            'ERROR' => 'ERROR',
+            'CRITICAL' => 'CRITICAL',
+            'ALERT' => 'ALERT',
+            'EMERGENCY' => 'EMERGENCY',
             default => 'INFO',
         };
     }

@@ -14,6 +14,9 @@ use Verti\Seismo\SeismoClient;
  * @method static void info(string $message, array<string, mixed> $context = [])
  * @method static void warning(string $message, array<string, mixed> $context = [])
  * @method static void error(string $message, array<string, mixed> $context = [])
+ * @method static void critical(string $message, array<string, mixed> $context = [])
+ * @method static void alert(string $message, array<string, mixed> $context = [])
+ * @method static void emergency(string $message, array<string, mixed> $context = [])
  * @method static void addBreadcrumb(string $type, string $message, ?float $durationMs = null)
  *
  * @see SeismoClient

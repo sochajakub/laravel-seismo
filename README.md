@@ -111,7 +111,12 @@ Seismo::info('Matchmaking finished', [
 
 Seismo::warning('Slow upstream response detected', ['duration_ms' => 4200]);
 Seismo::error('Failed to parse external webhook', ['provider' => 'acme']);
+Seismo::critical('Payment provider unreachable', ['provider' => 'acme']);
 ```
+
+Levels sent to Seismo: `INFO`, `WARN`, `ERROR`, `CRITICAL`, `ALERT` and `EMERGENCY`. `WARNING` is sent as `WARN`; `DEBUG`, `NOTICE` and any unknown level are sent as `INFO`. `Seismo::alert()`, `Seismo::emergency()` and the matching `Log::critical()` / `Log::alert()` / `Log::emergency()` calls on the `seismo` channel keep their own level.
+
+> **Note:** `CRITICAL`, `ALERT` and `EMERGENCY` (package v2.1.0+) require a Seismo server that accepts these levels (deployed 2026-12-11). Older servers reject them with HTTP 400. Package versions before v2.1.0 send them as `ERROR`.
 
 You can also configure a Laravel log channel using the `seismo` driver in `config/logging.php`:
 

@@ -186,6 +186,30 @@ final class RequestTelemetryTest extends TestCase
         $this->assertArrayHasKey('runtime', $event['environment']);
     }
 
+    public function test_cache_span_label_names_the_store_it_went_to(): void
+    {
+        config()->set('cache.stores.aws', ['driver' => 'array']);
+
+        Route::get('/api/v1/duel', function () {
+            Cache::get('duel:1');
+            Cache::store('aws')->put('duel:1', 'data', 60);
+
+            return response()->json(['ok' => true]);
+        });
+
+        $this->get('/api/v1/duel')->assertOk();
+
+        $cacheSpans = array_values(array_filter(
+            $this->buffer->decoded(RedisTelemetryBuffer::requestsKey())[0]['spans'],
+            static fn (array $s): bool => $s['type'] === 'CACHE',
+        ));
+
+        $this->assertSame(
+            [[config('cache.default').' · duel:1', 'miss'], ['aws · duel:1', 'write']],
+            array_map(static fn (array $s): array => [$s['label'], $s['result']], $cacheSpans),
+        );
+    }
+
     public function test_404_request_sets_empty_route(): void
     {
         $this->get('/does-not-exist-404')->assertStatus(404);

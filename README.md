@@ -153,6 +153,8 @@ $schedule->command('seismo:ship-requests --max-seconds=55')
 
 Apps without Redis can buffer the same telemetry in the database instead: set `SEISMO_TELEMETRY_BUFFER=database`, publish the migrations again (`seismo_telemetry` table, created on `SEISMO_OUTBOX_CONNECTION`) and run `seismo:ship-requests` the same way. Each request then costs one `INSERT`, so keep Redis for high-traffic apps.
 
+A `CACHE` span is labelled with the cache store and the key, e.g. `aws · duel:1`, so reads from different stores of one key stay apart. Calls that skip the cache events stay off the timeline: `Cache::lock()`, `add()` with a TTL on stores that implement it (Redis), and commands sent straight to a Redis connection.
+
 Both `requests` and `commands` telemetry are enabled by default when `SEISMO_ENABLED=true` and can be toggled independently via `SEISMO_REQUESTS_ENABLED=false` and `SEISMO_COMMANDS_ENABLED=false`.
 
 ### Timing Steps

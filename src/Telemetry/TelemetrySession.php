@@ -110,7 +110,7 @@ final class TelemetrySession
             type: 'CACHE',
             offsetMs: $offsetMs,
             durationMs: $durationMs,
-            label: $key,
+            label: $storeName !== null && $storeName !== '' ? $storeName.' · '.$key : $key,
             result: $result,
         ));
     }

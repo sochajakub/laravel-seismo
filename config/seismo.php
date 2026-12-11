@@ -96,6 +96,13 @@ return [
         // Exception classes ignored by Seismo in addition to the application's exception handler.
     ],
 
+    'telemetry' => [
+        // Where request and fallback command telemetry waits for seismo:ship-requests:
+        // 'redis' or 'database' (table on the outbox connection, for apps without Redis).
+        'buffer' => env('SEISMO_TELEMETRY_BUFFER', 'redis'),
+        'table' => 'seismo_telemetry',
+    ],
+
     'requests' => [
         'enabled' => (bool) env('SEISMO_REQUESTS_ENABLED', true),
         'redis_connection' => env('SEISMO_REDIS_CONNECTION'), // null = default Redis connection

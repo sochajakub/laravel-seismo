@@ -46,6 +46,7 @@ SEISMO_SERVER_TIMEZONE=UTC
 SEISMO_CACHE_STORE=
 SEISMO_OUTBOX_CONNECTION=
 SEISMO_REDIS_CONNECTION=
+SEISMO_TELEMETRY_BUFFER=redis
 SEISMO_REQUESTS_ENABLED=true
 SEISMO_COMMANDS_ENABLED=true
 ```
@@ -149,6 +150,8 @@ $schedule->command('seismo:ship-requests --max-seconds=55')
     ->everyMinute()
     ->withoutOverlapping();
 ```
+
+Apps without Redis can buffer the same telemetry in the database instead: set `SEISMO_TELEMETRY_BUFFER=database`, publish the migrations again (`seismo_telemetry` table, created on `SEISMO_OUTBOX_CONNECTION`) and run `seismo:ship-requests` the same way. Each request then costs one `INSERT`, so keep Redis for high-traffic apps.
 
 Both `requests` and `commands` telemetry are enabled by default when `SEISMO_ENABLED=true` and can be toggled independently via `SEISMO_REQUESTS_ENABLED=false` and `SEISMO_COMMANDS_ENABLED=false`.
 

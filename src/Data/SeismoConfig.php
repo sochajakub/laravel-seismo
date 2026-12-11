@@ -77,6 +77,8 @@ final readonly class SeismoConfig
         public int $commandsBatchSize = 100,
         public array $commandsIgnore = [],
         public float $requestsTimelineSampleRate = 1.0,
+        public bool $requestsBody = false,
+        public bool $jobData = false,
     ) {}
 
     /**
@@ -93,6 +95,7 @@ final readonly class SeismoConfig
         $request = is_array($config['request'] ?? null) ? $config['request'] : [];
         $exceptions = is_array($config['exceptions'] ?? null) ? $config['exceptions'] : [];
         $requests = is_array($config['requests'] ?? null) ? $config['requests'] : [];
+        $telemetry = is_array($config['telemetry'] ?? null) ? $config['telemetry'] : [];
         $commands = is_array($config['commands'] ?? null) ? $config['commands'] : [];
 
         $redactHeaders = array_key_exists('redact_headers', $request) && is_array($request['redact_headers'])
@@ -196,6 +199,8 @@ final readonly class SeismoConfig
                 static fn (mixed $v): bool => is_string($v) && $v !== '',
             )),
             requestsTimelineSampleRate: max(0.0, min(1.0, (float) ($requests['timeline_sample_rate'] ?? 1.0))),
+            requestsBody: (bool) ($requests['body'] ?? false),
+            jobData: (bool) ($telemetry['job_data'] ?? false),
         );
     }
 

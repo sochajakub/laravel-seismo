@@ -40,6 +40,7 @@ use Throwable;
 use Verti\Seismo\Breadcrumbs\BreadcrumbBuffer;
 use Verti\Seismo\Collectors\EnvironmentCollector;
 use Verti\Seismo\Collectors\ExceptionCollector;
+use Verti\Seismo\Collectors\JobDataCollector;
 use Verti\Seismo\Collectors\PayloadBuilder;
 use Verti\Seismo\Collectors\RequestCollector;
 use Verti\Seismo\Console\FlushOutboxCommand;
@@ -568,7 +569,8 @@ final class SeismoServiceProvider extends ServiceProvider
                 }
 
                 $label = $this->formatJobLabel($event);
-                $container->make(TelemetryTracker::class)->activeSession()->recordJobQueued($label);
+                $session = $container->make(TelemetryTracker::class)->activeSession();
+                $session->recordJobQueued($label, $this->collectJobData($event, $session, $container));
             } catch (Throwable) {
                 // Never interfere with job dispatching.
             }
@@ -642,6 +644,25 @@ final class SeismoServiceProvider extends ServiceProvider
     private function shouldRecordTelemetry(Container $container): bool
     {
         return TelemetryGate::allows($container, $this->app);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function collectJobData(JobQueued $event, TelemetrySession $session, Container $container): array
+    {
+        if (! is_object($event->job) || ! $session->acceptsJobData()) {
+            return [];
+        }
+
+        try {
+            $config = $container->make(SeismoClient::class)->config();
+
+            return $config->jobData ? $container->make(JobDataCollector::class)->collect($event->job, $config) : [];
+        } catch (Throwable) {
+            // The span itself still has to be recorded.
+            return [];
+        }
     }
 
     private function formatJobLabel(JobQueued $event): string

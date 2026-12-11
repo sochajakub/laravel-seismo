@@ -10,6 +10,7 @@ use DateTimeZone;
 use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 use Verti\Seismo\Collectors\EnvironmentCollector;
@@ -51,6 +52,8 @@ final class TelemetryBuilder
         'x-csrf-token',
         'x-seismo-key',
     ];
+
+    private const int MAX_REQUEST_BODY_BYTES = 8192;
 
     public function __construct(
         private readonly EnvironmentCollector $environmentCollector,
@@ -272,7 +275,35 @@ final class TelemetryBuilder
             $metadata['headers'] = $headers;
         }
 
+        $body = $config->requestsBody ? $this->collectRequestBody($request, $config) : [];
+
+        if ($body !== []) {
+            $metadata['payload'] = $body;
+        }
+
         return $metadata;
+    }
+
+    /**
+     * @return array<array-key, mixed>
+     */
+    private function collectRequestBody(Request $request, SeismoConfig $config): array
+    {
+        try {
+            // Not $request->all(): the query string already travels in the url.
+            $input = $request->isJson() ? $request->json()->all() : $request->request->all();
+            $files = $request->files->all();
+
+            array_walk_recursive($files, static function (mixed &$file): void {
+                if ($file instanceof UploadedFile) {
+                    $file = sprintf('[FILE %s %s]', $file->getClientOriginalName(), $file->getClientMimeType());
+                }
+            });
+
+            return $this->scrubber->scrubArray(array_replace_recursive($input, $files), $config, self::MAX_REQUEST_BODY_BYTES);
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     private function resolveUserId(): ?string

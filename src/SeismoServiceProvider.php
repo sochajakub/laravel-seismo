@@ -48,6 +48,7 @@ use Verti\Seismo\Context\ContextTracker;
 use Verti\Seismo\Logging\SeismoLogHandler;
 use Verti\Seismo\Outbox\OutboxRepository;
 use Verti\Seismo\Support\Scrubber;
+use Verti\Seismo\Telemetry\DatabaseTelemetryBuffer;
 use Verti\Seismo\Telemetry\RedisTelemetryBuffer;
 use Verti\Seismo\Telemetry\TelemetryBuffer;
 use Verti\Seismo\Telemetry\TelemetryBuilder;
@@ -69,7 +70,9 @@ final class SeismoServiceProvider extends ServiceProvider
         $this->app->singleton(OutboxRepository::class);
         $this->app->singleton(SeismoHttpClient::class);
         $this->app->singleton(TelemetryBuilder::class);
-        $this->app->singleton(TelemetryBuffer::class, RedisTelemetryBuffer::class);
+        $this->app->singleton(TelemetryBuffer::class, static fn ($app): TelemetryBuffer => $app['config']->get('seismo.telemetry.buffer') === 'database'
+            ? $app->make(DatabaseTelemetryBuffer::class)
+            : $app->make(RedisTelemetryBuffer::class));
 
         // Request/job-scoped services ensure Octane's cloned $sandbox never shares mutable state.
         $this->app->scoped(ContextTracker::class);
@@ -108,6 +111,7 @@ final class SeismoServiceProvider extends ServiceProvider
 
         $this->publishes([
             __DIR__.'/../database/migrations/2026_01_01_000000_create_seismo_outbox_table.php' => database_path('migrations/2026_01_01_000000_create_seismo_outbox_table.php'),
+            __DIR__.'/../database/migrations/2026_12_11_000000_create_seismo_telemetry_table.php' => database_path('migrations/2026_12_11_000000_create_seismo_telemetry_table.php'),
         ], 'seismo-migrations');
     }
 
@@ -212,8 +216,10 @@ final class SeismoServiceProvider extends ServiceProvider
                 $container = Container::getInstance();
                 $config = $container->make('config');
                 $outboxTable = (string) $config->get('seismo.outbox.table', 'seismo_outbox');
+                $telemetryTable = (string) $config->get('seismo.telemetry.table', 'seismo_telemetry');
 
-                if ($outboxTable !== '' && str_contains($query->sql, $outboxTable)) {
+                if (($outboxTable !== '' && str_contains($query->sql, $outboxTable))
+                    || ($telemetryTable !== '' && str_contains($query->sql, $telemetryTable))) {
                     return;
                 }
 

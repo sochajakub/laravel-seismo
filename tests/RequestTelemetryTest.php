@@ -38,21 +38,25 @@ final class RequestTelemetryTest extends TestCase
     {
         $emptyTotals = new TelemetryTotals;
 
-        // Spec §5 test vectors
-        $this->assertTrue(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000014', 200, 30.0, $emptyTotals));
-        $this->assertFalse(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000001', 200, 30.0, $emptyTotals));
+        // Default sample rate is 1.0 (keep every request's timeline)
+        $this->assertTrue(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000001', 200, 30.0, $emptyTotals));
+
+        // Spec §5 test vectors at 0.1 (1 in 10)
+        $this->assertTrue(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000014', 200, 30.0, $emptyTotals, 0.1));
+        $this->assertFalse(SpanSampler::shouldIncludeSpans('0193b7a2-5c1e-7d4a-9f00-000000000001', 200, 30.0, $emptyTotals, 0.1));
 
         // Non-sampled event_id still sampled on threshold rules
         $unsampledId = '0193b7a2-5c1e-7d4a-9f00-000000000001';
-        $this->assertTrue(SpanSampler::shouldIncludeSpans($unsampledId, 500, 30.0, $emptyTotals));
-        $this->assertTrue(SpanSampler::shouldIncludeSpans($unsampledId, 200, 1000.0, $emptyTotals));
-        $this->assertTrue(SpanSampler::shouldIncludeSpans($unsampledId, 200, 30.0, new TelemetryTotals(dbCount: 50)));
-        $this->assertTrue(SpanSampler::shouldIncludeSpans($unsampledId, 200, 30.0, new TelemetryTotals(httpCount: 1, httpMs: 500.0)));
-        $this->assertFalse(SpanSampler::shouldIncludeSpans($unsampledId, 200, 30.0, new TelemetryTotals(httpCount: 0, httpMs: 500.0)));
+        $this->assertTrue(SpanSampler::shouldIncludeSpans($unsampledId, 500, 30.0, $emptyTotals, 0.1));
+        $this->assertTrue(SpanSampler::shouldIncludeSpans($unsampledId, 200, 1000.0, $emptyTotals, 0.1));
+        $this->assertTrue(SpanSampler::shouldIncludeSpans($unsampledId, 200, 30.0, new TelemetryTotals(dbCount: 50), 0.1));
+        $this->assertTrue(SpanSampler::shouldIncludeSpans($unsampledId, 200, 30.0, new TelemetryTotals(httpCount: 1, httpMs: 500.0), 0.1));
+        $this->assertFalse(SpanSampler::shouldIncludeSpans($unsampledId, 200, 30.0, new TelemetryTotals(httpCount: 0, httpMs: 500.0), 0.1));
     }
 
     public function test_unsampled_200_request_omits_spans_request_environment_and_context(): void
     {
+        config()->set('seismo.requests.timeline_sample_rate', 0.1);
         $builder = $this->app->make(TelemetryBuilder::class);
         $config = $this->app->make(SeismoClient::class)->config();
         $session = new TelemetrySession(microtime(true), TelemetryTracker::MAX_REQUEST_SPANS);

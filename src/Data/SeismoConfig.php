@@ -76,7 +76,7 @@ final readonly class SeismoConfig
         public int $commandsBufferMaxItems = 5000,
         public int $commandsBatchSize = 100,
         public array $commandsIgnore = [],
-        public float $requestsTimelineSampleRate = 0.1,
+        public float $requestsTimelineSampleRate = 1.0,
     ) {}
 
     /**
@@ -195,7 +195,7 @@ final readonly class SeismoConfig
                 is_array($commands['ignore'] ?? null) ? $commands['ignore'] : [],
                 static fn (mixed $v): bool => is_string($v) && $v !== '',
             )),
-            requestsTimelineSampleRate: max(0.0, min(1.0, (float) ($requests['timeline_sample_rate'] ?? 0.1))),
+            requestsTimelineSampleRate: max(0.0, min(1.0, (float) ($requests['timeline_sample_rate'] ?? 1.0))),
         );
     }
 

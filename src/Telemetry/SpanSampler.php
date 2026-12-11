@@ -21,7 +21,7 @@ final class SpanSampler
         int $status,
         float $durationMs,
         TelemetryTotals $totals,
-        float $sampleRate = 0.1,
+        float $sampleRate = 1.0,
     ): bool {
         if ($status >= 500) {
             return true;

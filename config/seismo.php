@@ -105,7 +105,7 @@ return [
 
     'requests' => [
         'enabled' => (bool) env('SEISMO_REQUESTS_ENABLED', true),
-        'timeline_sample_rate' => (float) env('SEISMO_TIMELINE_SAMPLE_RATE', 0.1),
+        'timeline_sample_rate' => (float) env('SEISMO_TIMELINE_SAMPLE_RATE', 1.0),
         'redis_connection' => env('SEISMO_REDIS_CONNECTION'), // null = default Redis connection
         'buffer_max_items' => 50000,
         'batch_size' => 500,

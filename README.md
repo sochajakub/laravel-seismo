@@ -155,6 +155,26 @@ Apps without Redis can buffer the same telemetry in the database instead: set `S
 
 Both `requests` and `commands` telemetry are enabled by default when `SEISMO_ENABLED=true` and can be toggled independently via `SEISMO_REQUESTS_ENABLED=false` and `SEISMO_COMMANDS_ENABLED=false`.
 
+### Timing Steps
+
+Wrap a stage you want to see on the request or command timeline in `Seismo::step()`. It returns what the callback returns and closes the step in `finally`, so an exception or an early `return` never leaves it open:
+
+```php
+public function handle(Request $request, Closure $next): mixed
+{
+    $user = Seismo::step('MustBeLogged', fn () => $this->auth->user($request));
+
+    return $next($request);
+}
+```
+
+- Each call adds one `STEP` span from the step's start to its end, so it contains the queries, cache calls and HTTP calls made inside it. Steps stay out of `totals`.
+- A step inside a step is labelled `Parent › Child`.
+- Wrap only the work of the stage itself. In a middleware that means the code before `$next($request)`: wrapping `$next` puts the whole controller inside the step.
+- Steps follow the same rules as other spans: none in queued jobs, none when request or command telemetry is off, at most 1000 spans per request and 5000 per command run.
+
+> **Note:** `STEP` spans (package v2.4.0+) require a Seismo server that accepts them. Older servers reject the whole batch with HTTP 400, so deploy the server first.
+
 ## Testing & Code Style
 
 ```bash

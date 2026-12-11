@@ -157,6 +157,25 @@ A `CACHE` span is labelled with the cache store and the key, e.g. `aws · duel:1
 
 Both `requests` and `commands` telemetry are enabled by default when `SEISMO_ENABLED=true` and can be toggled independently via `SEISMO_REQUESTS_ENABLED=false` and `SEISMO_COMMANDS_ENABLED=false`.
 
+### Request Bodies & Job Data (Opt-In)
+
+Both are off by default. Enable them in `config/seismo.php`:
+
+```php
+'telemetry' => [
+    'job_data' => true, // constructor arguments of queued jobs, as `meta` of JOB spans
+],
+
+'requests' => [
+    'body' => true, // request body, as `request.payload`, sent together with the timeline
+],
+```
+
+- Both go through `scrub_fields`, which matches field names only: a secret inside free text or under an unlisted name is sent as is.
+- A body is cut to 8 KB and the data of one job to 2 KB, with `_truncated: true`. After 64 KB of job data in one request or command, further `JOB` spans carry only their label.
+- The query string stays in `url`. Uploaded files are sent as their name and type, never their content.
+- Eloquent models in jobs are reduced to their class and id. Jobs implementing `ShouldBeEncrypted` never send data.
+
 ### Timing Steps
 
 Wrap a stage you want to see on the request or command timeline in `Seismo::step()`. It returns what the callback returns and closes the step in `finally`, so an exception or an early `return` never leaves it open:

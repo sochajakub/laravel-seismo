@@ -9,6 +9,11 @@ use Verti\Seismo\Data\TelemetryTotals;
 
 final class TelemetrySession
 {
+    /** Keeps one run far below the 2 MB batch limit, above which the whole item is dropped. */
+    private const int MAX_JOB_DATA_BYTES = 65536;
+
+    private int $jobDataBytes = 0;
+
     public int $dbCount = 0;
 
     public float $dbMs = 0.0;
@@ -151,10 +156,24 @@ final class TelemetrySession
         ));
     }
 
-    public function recordJobQueued(string $label): void
+    public function acceptsJobData(): bool
+    {
+        return ! $this->ignored
+            && $this->jobDataBytes < self::MAX_JOB_DATA_BYTES
+            && count($this->spans) < $this->maxSpans;
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    public function recordJobQueued(string $label, array $data = []): void
     {
         if ($this->ignored) {
             return;
+        }
+
+        if ($data !== []) {
+            $this->jobDataBytes += strlen((string) json_encode($data, JSON_INVALID_UTF8_SUBSTITUTE));
         }
 
         $this->appendSpan(new SpanItem(
@@ -162,6 +181,7 @@ final class TelemetrySession
             offsetMs: max(0.0, (microtime(true) - $this->startedAt) * 1000.0),
             durationMs: 0.0,
             label: $label,
+            meta: $data,
         ));
     }
 

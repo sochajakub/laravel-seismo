@@ -22,7 +22,7 @@ final class Scrubber
      * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
-    public function scrubArray(array $data, SeismoConfig $config): array
+    public function scrubArray(array $data, SeismoConfig $config, int $maxBytes = self::MAX_PAYLOAD_BYTES): array
     {
         $patterns = $this->normalizeFields($config->scrubFields);
         $scrubbed = $this->scrubRecursive($data, $patterns, 0);
@@ -31,7 +31,7 @@ final class Scrubber
             return [];
         }
 
-        return $this->enforcePayloadSizeLimit($scrubbed);
+        return $this->enforcePayloadSizeLimit($scrubbed, $maxBytes);
     }
 
     public function stripQueryString(string $url): string
@@ -165,12 +165,12 @@ final class Scrubber
      * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
-    private function enforcePayloadSizeLimit(array $data): array
+    private function enforcePayloadSizeLimit(array $data, int $maxBytes): array
     {
         $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE;
         $encoded = json_encode($data, $flags);
 
-        if ($encoded !== false && strlen($encoded) <= self::MAX_PAYLOAD_BYTES) {
+        if ($encoded !== false && strlen($encoded) <= $maxBytes) {
             return $data;
         }
 
@@ -186,7 +186,15 @@ final class Scrubber
 
             $entrySize = strlen($entryEncoded);
 
-            if ($currentSize + $entrySize > self::MAX_PAYLOAD_BYTES - 64) {
+            if ($currentSize + $entrySize > $maxBytes - 64) {
+                // Half of the room that is left: quotes and slashes grow when the preview is encoded again.
+                $previewBytes = intdiv($maxBytes - 64 - $currentSize - strlen((string) $key), 2) - 32;
+
+                if ($previewBytes > 0) {
+                    $preview = is_string($value) ? $value : (string) json_encode($value, $flags);
+                    $trimmed[$key] = $this->truncateString($preview, $previewBytes);
+                }
+
                 $trimmed['_truncated'] = true;
 
                 break;

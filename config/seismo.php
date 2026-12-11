@@ -101,11 +101,15 @@ return [
         // 'redis' or 'database' (table on the outbox connection, for apps without Redis).
         'buffer' => env('SEISMO_TELEMETRY_BUFFER', 'redis'),
         'table' => 'seismo_telemetry',
+        // Send the constructor arguments of queued jobs with JOB spans (scrubbed with `scrub_fields`, max 2 KB per job).
+        'job_data' => false,
     ],
 
     'requests' => [
         'enabled' => (bool) env('SEISMO_REQUESTS_ENABLED', true),
         'timeline_sample_rate' => (float) env('SEISMO_TIMELINE_SAMPLE_RATE', 1.0),
+        // Send the request body with the timeline (scrubbed with `scrub_fields`, max 8 KB).
+        'body' => false,
         'redis_connection' => env('SEISMO_REDIS_CONNECTION'), // null = default Redis connection
         'buffer_max_items' => 50000,
         'batch_size' => 500,

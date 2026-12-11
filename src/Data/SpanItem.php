@@ -13,6 +13,8 @@ final readonly class SpanItem
         public string $label,
         public ?string $result = null,
         public ?int $status = null,
+        /** @var array<string, mixed>|null */
+        public ?array $meta = null,
     ) {}
 
     /**
@@ -33,6 +35,10 @@ final readonly class SpanItem
 
         if ($this->type === 'HTTP' && $this->status !== null) {
             $data['status'] = $this->status;
+        }
+
+        if ($this->meta !== null && $this->meta !== []) {
+            $data['meta'] = $this->meta;
         }
 
         return $data;

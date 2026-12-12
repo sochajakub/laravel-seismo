@@ -6,6 +6,8 @@ namespace Verti\Seismo\Data;
 
 final readonly class SpanItem
 {
+    public const string PHASE_TERMINATE = 'terminate';
+
     public function __construct(
         public string $type,
         public float $offsetMs,
@@ -15,7 +17,22 @@ final readonly class SpanItem
         public ?int $status = null,
         /** @var array<string, mixed>|null */
         public ?array $meta = null,
+        public ?string $phase = null,
     ) {}
+
+    public function inTerminatePhase(float $responseOffsetMs): self
+    {
+        return new self(
+            type: $this->type,
+            offsetMs: $responseOffsetMs + $this->offsetMs,
+            durationMs: $this->durationMs,
+            label: $this->label,
+            result: $this->result,
+            status: $this->status,
+            meta: $this->meta,
+            phase: self::PHASE_TERMINATE,
+        );
+    }
 
     /**
      * @return array<string, mixed>
@@ -39,6 +56,10 @@ final readonly class SpanItem
 
         if ($this->meta !== null && $this->meta !== []) {
             $data['meta'] = $this->meta;
+        }
+
+        if ($this->phase !== null) {
+            $data['phase'] = $this->phase;
         }
 
         return $data;

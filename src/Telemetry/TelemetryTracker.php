@@ -14,6 +14,9 @@ final class TelemetryTracker
 
     private bool $requestStartedExplicitly = false;
 
+    /** @var list<HandledRequest> */
+    private array $handledRequests = [];
+
     /** @var list<TelemetrySession> */
     private array $commandStack = [];
 
@@ -27,9 +30,40 @@ final class TelemetryTracker
 
     public function resetRequest(?float $startedAt = null, bool $explicit = true): void
     {
+        $this->handledRequests = [];
+        $this->startRequestSession($startedAt ?? microtime(true), $explicit);
+    }
+
+    /**
+     * Opens a session of its own for what runs after the response. A request handled inside another one ends here
+     * too, and then this session belongs to the outer request, so its spans are assigned only once terminate ends.
+     */
+    public function startAfterResponse(float $respondedAt): void
+    {
+        $this->startRequestSession($respondedAt, explicit: false);
+    }
+
+    public function addHandledRequest(HandledRequest $handled): void
+    {
+        $this->handledRequests[] = $handled;
+    }
+
+    /**
+     * @return list<HandledRequest>
+     */
+    public function takeHandledRequests(): array
+    {
+        $handled = $this->handledRequests;
+        $this->handledRequests = [];
+
+        return $handled;
+    }
+
+    private function startRequestSession(float $startedAt, bool $explicit): void
+    {
         $this->requestStartedExplicitly = $explicit;
         $this->requestSession = new TelemetrySession(
-            startedAt: $startedAt ?? microtime(true),
+            startedAt: $startedAt,
             maxSpans: self::MAX_REQUEST_SPANS,
         );
     }

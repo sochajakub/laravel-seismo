@@ -29,6 +29,7 @@ final readonly class RequestEventPayload
         public ?array $request = null,
         public ?EnvironmentData $environment = null,
         public ?array $context = null,
+        public ?float $terminateMs = null,
     ) {}
 
     /**
@@ -55,6 +56,10 @@ final readonly class RequestEventPayload
         $data['route'] = $this->route;
         $data['status'] = $this->status;
         $data['duration_ms'] = round(max(0.0, $this->durationMs), 2);
+
+        if ($this->terminateMs !== null) {
+            $data['terminate_ms'] = round(max(0.0, $this->terminateMs), 2);
+        }
 
         if ($this->memoryMb !== null) {
             $data['memory_mb'] = round(max(0.0, $this->memoryMb), 1);

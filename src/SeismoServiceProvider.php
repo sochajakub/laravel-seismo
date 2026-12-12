@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Verti\Seismo;
 
 use BackedEnum;
+use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Cache\Events\CacheHit;
 use Illuminate\Cache\Events\CacheMissed;
@@ -18,8 +19,10 @@ use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Contracts\Http\Kernel as HttpKernelContract;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Http\Events\RequestHandled;
+use Illuminate\Foundation\Http\Kernel as HttpKernel;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Http\Client\Events\ResponseReceived;
@@ -50,6 +53,7 @@ use Verti\Seismo\Logging\SeismoLogHandler;
 use Verti\Seismo\Outbox\OutboxRepository;
 use Verti\Seismo\Support\Scrubber;
 use Verti\Seismo\Telemetry\DatabaseTelemetryBuffer;
+use Verti\Seismo\Telemetry\HandledRequest;
 use Verti\Seismo\Telemetry\RedisTelemetryBuffer;
 use Verti\Seismo\Telemetry\TelemetryBuffer;
 use Verti\Seismo\Telemetry\TelemetryBuilder;
@@ -164,6 +168,7 @@ final class SeismoServiceProvider extends ServiceProvider
         });
 
         $events->listen('Laravel\Octane\Events\RequestTerminated', function (): void {
+            $this->finishHandledRequests();
             $container = Container::getInstance();
             $container->make(BreadcrumbBuffer::class)->reset();
             $container->make(ContextTracker::class)->leaveHttpRequest();
@@ -380,59 +385,44 @@ final class SeismoServiceProvider extends ServiceProvider
                 $tracker = $container->make(TelemetryTracker::class);
                 $session = $tracker->requestSession();
                 $explicitStart = $tracker->hasExplicitRequestStart();
-                $tracker->resetRequest(microtime(true), explicit: false);
+                $endedAt = microtime(true);
+                $tracker->startAfterResponse($endedAt);
 
                 if (! $event->request instanceof Request || ! $event->response instanceof Response) {
                     return;
                 }
 
-                $client = $container->make(SeismoClient::class);
-                $config = $client->config();
+                $config = $container->make(SeismoClient::class)->config();
 
                 if (! $config->isRequestsConfigured()) {
                     return;
                 }
 
                 $targetApp = $container instanceof Application ? $container : $this->app;
-                $endedAt = microtime(true);
                 $startedAt = $explicitStart
                     ? $session->startedAt
                     : (defined('LARAVEL_START') && ! $targetApp->runningUnitTests()
                         ? (float) LARAVEL_START
                         : $session->startedAt);
-                $durationMs = max(0.0, ($endedAt - $startedAt) * 1000.0);
 
-                $request = $event->request;
-                $response = $event->response;
-                $pushed = false;
-
-                $targetApp->terminating(function () use (&$pushed, $request, $response, $session, $config, $durationMs, $container): void {
-                    if ($pushed) {
-                        return;
-                    }
-
-                    $pushed = true;
-
-                    try {
-                        $builder = $container->make(TelemetryBuilder::class);
-                        $payload = $builder->buildRequestEvent($request, $response, $session, $config, $durationMs);
-
-                        if ($payload === null) {
-                            return;
-                        }
-
-                        $container->make(TelemetryBuffer::class)->push(
-                            RedisTelemetryBuffer::requestsKey(),
-                            $payload->toJson(),
-                            $config->requestsBufferMaxItems,
-                            $config->requestsRedisConnection,
-                        );
-                    } catch (Throwable) {
-                        // Never break or slow down the player response.
-                    }
-                });
+                $tracker->addHandledRequest(new HandledRequest(
+                    request: $event->request,
+                    response: $event->response,
+                    session: $session,
+                    config: $config,
+                    durationMs: max(0.0, ($endedAt - $startedAt) * 1000.0),
+                    respondedAt: CarbonImmutable::now('UTC'),
+                ));
             } catch (Throwable) {
                 // Never interfere with HTTP responses.
+            }
+        });
+
+        // The kernel runs these handlers last. A terminating() callback would miss the ones registered after it,
+        // e.g. by a middleware's terminate(). The threshold is never reached from below, so the handler always runs.
+        $this->callAfterResolving(HttpKernelContract::class, function (object $kernel): void {
+            if ($kernel instanceof HttpKernel) {
+                $kernel->whenRequestLifecycleIsLongerThan(PHP_INT_MIN, $this->finishHandledRequests(...));
             }
         });
 
@@ -617,6 +607,59 @@ final class SeismoServiceProvider extends ServiceProvider
                 // Never interfere with mail sending.
             }
         });
+    }
+
+    /**
+     * Sends the handled requests to the buffer. Only the last one owns the terminate phase: the ones before it
+     * were handled inside it.
+     */
+    private function finishHandledRequests(): void
+    {
+        try {
+            $finishedAt = microtime(true);
+            $container = Container::getInstance();
+            $tracker = $container->make(TelemetryTracker::class);
+            $handledRequests = $tracker->takeHandledRequests();
+
+            if ($handledRequests === []) {
+                return;
+            }
+
+            $afterResponse = $tracker->requestSession();
+            $tracker->resetRequest($finishedAt, explicit: false);
+            $last = array_key_last($handledRequests);
+            $handledRequests[$last]->session->appendTerminatePhase($afterResponse, $handledRequests[$last]->durationMs);
+        } catch (Throwable) {
+            // Never break the end of a request.
+            return;
+        }
+
+        foreach ($handledRequests as $index => $handled) {
+            try {
+                $payload = $container->make(TelemetryBuilder::class)->buildRequestEvent(
+                    $handled->request,
+                    $handled->response,
+                    $handled->session,
+                    $handled->config,
+                    $handled->durationMs,
+                    respondedAt: $handled->respondedAt,
+                    terminateMs: $index === $last ? ($finishedAt - $afterResponse->startedAt) * 1000.0 : null,
+                );
+
+                if ($payload === null) {
+                    continue;
+                }
+
+                $container->make(TelemetryBuffer::class)->push(
+                    RedisTelemetryBuffer::requestsKey(),
+                    $payload->toJson(),
+                    $handled->config->requestsBufferMaxItems,
+                    $handled->config->requestsRedisConnection,
+                );
+            } catch (Throwable) {
+                // Never break the end of a request.
+            }
+        }
     }
 
     /**

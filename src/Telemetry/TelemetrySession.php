@@ -290,6 +290,16 @@ final class TelemetrySession
         return $this->spans;
     }
 
+    /**
+     * Adds only the spans: the totals describe the time up to the response, like duration_ms.
+     */
+    public function appendTerminatePhase(self $afterResponse, float $responseOffsetMs): void
+    {
+        foreach ($afterResponse->spans as $span) {
+            $this->appendSpan($span->inTerminatePhase($responseOffsetMs));
+        }
+    }
+
     private function appendSpan(SpanItem $span): void
     {
         if (count($this->spans) >= $this->maxSpans) {

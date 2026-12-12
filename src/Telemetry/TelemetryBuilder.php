@@ -110,6 +110,8 @@ final class TelemetryBuilder
         SeismoConfig $config,
         float $durationMs,
         ?string $eventId = null,
+        ?CarbonImmutable $respondedAt = null,
+        ?float $terminateMs = null,
     ): ?RequestEventPayload {
         $method = strtoupper($request->method());
 
@@ -129,13 +131,14 @@ final class TelemetryBuilder
 
         $id = $eventId ?? Str::uuid7()->toString();
         $totals = $session->totals();
+        $occurredAt = $respondedAt ?? CarbonImmutable::now('UTC');
         $duration = round(max(0.0, $durationMs), 2);
         $includeSpans = SpanSampler::shouldIncludeSpans($id, $status, $duration, $totals, $config->requestsTimelineSampleRate);
         [$timezone, $utcOffset] = $this->resolveTimezone($config->serverTimezone);
 
         return new RequestEventPayload(
             eventId: $this->limitBytes($id, 64),
-            occurredAt: CarbonImmutable::now('UTC')->toISOString() ?? CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.u\Z'),
+            occurredAt: $occurredAt->toISOString() ?? $occurredAt->format('Y-m-d\TH:i:s.u\Z'),
             serverTimezone: $timezone,
             serverUtcOffset: $utcOffset,
             host: self::resolveHost(),
@@ -151,6 +154,7 @@ final class TelemetryBuilder
             request: $includeSpans ? $this->collectRequestMetadata($request, $config) : null,
             environment: $includeSpans ? $this->environmentCollector->collect($config, 'HTTP', includePeakMemory: false) : null,
             context: null,
+            terminateMs: $terminateMs,
         );
     }
 

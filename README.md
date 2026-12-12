@@ -143,7 +143,7 @@ $schedule->command('seismo:flush')
 
 ### Shipping Request & Fallback Command Telemetry
 
-Requests are buffered per-host in Redis (`seismo:requests:{host}`) inside `app()->terminating()` without blocking HTTP responses. Run `seismo:ship-requests` on each host (via Supervisor or the scheduler):
+Requests are buffered per-host in Redis (`seismo:requests:{host}`) at the very end of Laravel's terminate phase, after the response has been sent. Run `seismo:ship-requests` on each host (via Supervisor or the scheduler):
 
 ```php
 $schedule->command('seismo:ship-requests --max-seconds=55')
@@ -154,6 +154,8 @@ $schedule->command('seismo:ship-requests --max-seconds=55')
 Apps without Redis can buffer the same telemetry in the database instead: set `SEISMO_TELEMETRY_BUFFER=database`, publish the migrations again (`seismo_telemetry` table, created on `SEISMO_OUTBOX_CONNECTION`) and run `seismo:ship-requests` the same way. Each request then costs one `INSERT`, so keep Redis for high-traffic apps.
 
 A `CACHE` span is labelled with the cache store and the key, e.g. `aws · duel:1`, so reads from different stores of one key stay apart. Calls that skip the cache events stay off the timeline: `Cache::lock()`, `add()` with a TTL on stores that implement it (Redis), and commands sent straight to a Redis connection.
+
+Work done after the response (a middleware's `terminate()`, `app()->terminating()`, `dispatch(...)->afterResponse()`) is on the same timeline, under PHP-FPM and Octane alike. Its spans carry `"phase": "terminate"` and `terminate_ms` is the time from the response to the end of that work. `duration_ms` and `totals` cover only the time up to the response, and both phases share the limit of 1000 spans. If code in this phase throws or the process is killed, that request is not reported.
 
 Both `requests` and `commands` telemetry are enabled by default when `SEISMO_ENABLED=true` and can be toggled independently via `SEISMO_REQUESTS_ENABLED=false` and `SEISMO_COMMANDS_ENABLED=false`.
 

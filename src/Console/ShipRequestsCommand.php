@@ -32,7 +32,7 @@ final class ShipRequestsCommand extends Command
         try {
             $config = $client->config();
 
-            if (! $config->isConfigured() || (! $config->requestsEnabled && ! $config->commandsEnabled)) {
+            if (! $config->isConfigured() || (! $config->requestsEnabled && ! $config->commandsEnabled && ! $config->jobsEnabled)) {
                 return self::SUCCESS;
             }
 
@@ -73,7 +73,19 @@ final class ShipRequestsCommand extends Command
                     )
                     : 'empty';
 
-                if ($requestsOutcome === 'retryable' || $commandsOutcome === 'retryable') {
+                $jobsOutcome = $config->jobsEnabled
+                    ? $this->shipOneBatch(
+                        key: RedisTelemetryBuffer::jobsKey(),
+                        batchSize: $config->jobsBatchSize,
+                        connection: $config->jobsRedisConnection,
+                        sender: static fn (array $items): DeliveryResult => $httpClient->sendJobsBatch($items, $config),
+                        label: 'jobs',
+                        buffer: $buffer,
+                        client: $client,
+                    )
+                    : 'empty';
+
+                if ($requestsOutcome === 'retryable' || $commandsOutcome === 'retryable' || $jobsOutcome === 'retryable') {
                     if ($once) {
                         break;
                     }
@@ -86,7 +98,7 @@ final class ShipRequestsCommand extends Command
 
                 $backoffSeconds = 0;
 
-                if ($requestsOutcome === 'empty' && $commandsOutcome === 'empty') {
+                if ($requestsOutcome === 'empty' && $commandsOutcome === 'empty' && $jobsOutcome === 'empty') {
                     if ($once) {
                         break;
                     }

@@ -161,6 +161,33 @@ final class SeismoHttpClient
     /**
      * @param  list<string>  $jsonPayloads
      */
+    public function sendJobsBatch(array $jsonPayloads, SeismoConfig $config): DeliveryResult
+    {
+        if ($jsonPayloads === []) {
+            return DeliveryResult::success();
+        }
+
+        if (count($jsonPayloads) > self::MAX_REQUESTS_BATCH_EVENTS) {
+            return DeliveryResult::permanent(413, 'Seismo jobs batch exceeds maximum of 500 events.');
+        }
+
+        $jsonBody = '{"jobs":['.implode(',', $jsonPayloads).']}';
+
+        if (strlen($jsonBody) > self::MAX_BATCH_BYTES) {
+            return DeliveryResult::permanent(413, 'Seismo jobs batch payload exceeds 2 MB limit.');
+        }
+
+        return $this->postJson(
+            url: $config->endpoint.'/api/v1/jobs',
+            jsonBody: $jsonBody,
+            timeout: $config->batchTimeout,
+            config: $config,
+        );
+    }
+
+    /**
+     * @param  list<string>  $jsonPayloads
+     */
     public function sendCommandsBatch(array $jsonPayloads, SeismoConfig $config, ?float $timeout = null): DeliveryResult
     {
         if ($jsonPayloads === []) {

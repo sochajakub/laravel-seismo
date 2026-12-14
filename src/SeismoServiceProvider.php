@@ -20,6 +20,7 @@ use Illuminate\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Http\Kernel as HttpKernelContract;
+use Illuminate\Contracts\Queue\Job as QueueJob;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Http\Events\RequestHandled;
 use Illuminate\Foundation\Http\Kernel as HttpKernel;
@@ -28,10 +29,13 @@ use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Http\Client\Events\ResponseReceived;
 use Illuminate\Http\Request;
 use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\JobQueued;
+use Illuminate\Queue\Events\JobReleasedAfterException;
 use Illuminate\Queue\Events\Looping;
+use Illuminate\Queue\Queue;
 use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -201,6 +205,7 @@ final class SeismoServiceProvider extends ServiceProvider
             $container = Container::getInstance();
             $container->make(BreadcrumbBuffer::class)->reset();
             $container->make(ContextTracker::class)->leaveQueueJob();
+            $container->make(TelemetryTracker::class)->clearJobs();
         });
     }
 
@@ -386,7 +391,7 @@ final class SeismoServiceProvider extends ServiceProvider
                 $session = $tracker->requestSession();
                 $explicitStart = $tracker->hasExplicitRequestStart();
                 $endedAt = microtime(true);
-                $tracker->startAfterResponse($endedAt);
+                $tracker->startAfterResponse($endedAt, $session->eventId);
 
                 if (! $event->request instanceof Request || ! $event->response instanceof Response) {
                     return;
@@ -607,6 +612,169 @@ final class SeismoServiceProvider extends ServiceProvider
                 // Never interfere with mail sending.
             }
         });
+
+        $this->registerQueueJobTelemetry($events);
+    }
+
+    private function registerQueueJobTelemetry(Dispatcher $events): void
+    {
+        Queue::createPayloadUsing(static function (?string $connection, ?string $queue, array $payload): array {
+            if ($connection === 'sync' || isset($payload['seismo'])) {
+                return [];
+            }
+
+            try {
+                $container = Container::getInstance();
+
+                if (! $container->bound(SeismoClient::class)) {
+                    return [];
+                }
+
+                $config = $container->make(SeismoClient::class)->config();
+
+                if (! $config->isJobsConfigured()) {
+                    return [];
+                }
+
+                $meta = ['queued_at' => microtime(true)];
+                $app = $container instanceof Application ? $container : null;
+
+                if ($app !== null && TelemetryGate::allows($container, $app)) {
+                    $session = $container->make(TelemetryTracker::class)->activeSession();
+
+                    if (! $session->ignored) {
+                        $meta['trace_id'] = $session->eventId;
+                        $meta['parent_type'] = $session->kind;
+                    }
+                }
+
+                return ['seismo' => $meta];
+            } catch (Throwable) {
+                return [];
+            }
+        });
+
+        $events->listen(JobProcessing::class, function (JobProcessing $event): void {
+            if ($event->connectionName === 'sync') {
+                return;
+            }
+
+            try {
+                $container = Container::getInstance();
+                $config = $container->make(SeismoClient::class)->config();
+
+                if (! $config->isJobsConfigured()) {
+                    return;
+                }
+
+                $now = microtime(true);
+                $builder = $container->make(TelemetryBuilder::class);
+                $ignored = $builder->shouldIgnoreJob($event->job->resolveName(), $config);
+
+                $traceId = null;
+                $parentType = null;
+                $queueWaitMs = null;
+
+                $payload = $event->job->payload();
+                $seismo = is_array($payload['seismo'] ?? null) ? $payload['seismo'] : [];
+
+                if (is_string($seismo['trace_id'] ?? null) && $seismo['trace_id'] !== '') {
+                    $traceId = $seismo['trace_id'];
+                }
+
+                if (is_string($seismo['parent_type'] ?? null) && $seismo['parent_type'] !== '') {
+                    $parentType = $seismo['parent_type'];
+                }
+
+                if (is_int($seismo['queued_at'] ?? null) || is_float($seismo['queued_at'] ?? null)) {
+                    $queueWaitMs = max(0.0, ($now - (float) $seismo['queued_at']) * 1000.0);
+                }
+
+                if (! $ignored) {
+                    // Horizon workers are long-lived, so reset peak memory at the start of every job.
+                    memory_reset_peak_usage();
+                }
+
+                $container->make(TelemetryTracker::class)->pushJob(
+                    ignored: $ignored,
+                    startedAt: $now,
+                    traceId: $traceId,
+                    parentType: $parentType,
+                    queueWaitMs: $queueWaitMs,
+                );
+            } catch (Throwable) {
+                // Never interfere with queue workers.
+            }
+        });
+
+        $events->listen(JobProcessed::class, function (JobProcessed $event): void {
+            if ($event->connectionName === 'sync') {
+                return;
+            }
+
+            $status = $event->job->isReleased() ? 'released' : 'processed';
+            $this->finishJobTelemetry($event->job, $event->connectionName, $status);
+        });
+
+        $events->listen(JobFailed::class, function (JobFailed $event): void {
+            if ($event->connectionName === 'sync') {
+                return;
+            }
+
+            $this->finishJobTelemetry($event->job, $event->connectionName, 'failed');
+        });
+
+        if (class_exists(JobReleasedAfterException::class)) {
+            $events->listen(JobReleasedAfterException::class, function (JobReleasedAfterException $event): void {
+                if ($event->connectionName === 'sync') {
+                    return;
+                }
+
+                $this->finishJobTelemetry($event->job, $event->connectionName, 'released');
+            });
+        }
+    }
+
+    private function finishJobTelemetry(QueueJob $job, string $connectionName, string $status): void
+    {
+        try {
+            $container = Container::getInstance();
+            $session = $container->make(TelemetryTracker::class)->popJob();
+
+            if (! $session instanceof TelemetrySession || $session->ignored) {
+                return;
+            }
+
+            $config = $container->make(SeismoClient::class)->config();
+
+            if (! $config->isJobsConfigured()) {
+                return;
+            }
+
+            $durationMs = max(0.0, (microtime(true) - $session->startedAt) * 1000.0);
+            $payload = $container->make(TelemetryBuilder::class)->buildJobEvent(
+                jobClass: $job->resolveName(),
+                queue: (string) ($job->getQueue() ?? 'default'),
+                connection: $connectionName,
+                attempts: $job->attempts(),
+                status: $status,
+                session: $session,
+                config: $config,
+                durationMs: $durationMs,
+                queueWaitMs: $session->queueWaitMs,
+                traceId: $session->traceId,
+                parentType: $session->parentType,
+            );
+
+            $container->make(TelemetryBuffer::class)->push(
+                RedisTelemetryBuffer::jobsKey(),
+                $payload->toJson(),
+                $config->jobsBufferMaxItems,
+                $config->jobsRedisConnection,
+            );
+        } catch (Throwable) {
+            // Never interfere with queue workers.
+        }
     }
 
     /**

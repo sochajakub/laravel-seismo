@@ -17,6 +17,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
 use Verti\Seismo\Collectors\EnvironmentCollector;
 use Verti\Seismo\Data\CommandEventPayload;
+use Verti\Seismo\Data\JobEventPayload;
 use Verti\Seismo\Data\RequestEventPayload;
 use Verti\Seismo\Data\SeismoConfig;
 use Verti\Seismo\Support\Scrubber;
@@ -87,6 +88,23 @@ final class TelemetryBuilder
         return false;
     }
 
+    public function shouldIgnoreJob(string $jobClass, SeismoConfig $config): bool
+    {
+        $trimmed = trim($jobClass);
+
+        if ($trimmed === '') {
+            return true;
+        }
+
+        foreach ($config->jobsIgnore as $pattern) {
+            if (Str::is($pattern, $trimmed)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public function shouldIgnoreRequest(Request $request, SeismoConfig $config): bool
     {
         if ($config->requestsIgnore === []) {
@@ -133,7 +151,7 @@ final class TelemetryBuilder
             return null;
         }
 
-        $id = $eventId ?? Str::uuid7()->toString();
+        $id = $eventId ?? $session->eventId;
         $totals = $session->totals();
         $occurredAt = $respondedAt ?? CarbonImmutable::now('UTC');
         $duration = round(max(0.0, $durationMs), 2);
@@ -172,7 +190,7 @@ final class TelemetryBuilder
         float $durationMs,
         ?string $eventId = null,
     ): CommandEventPayload {
-        $id = $eventId ?? Str::uuid7()->toString();
+        $id = $eventId ?? $session->eventId;
         [$timezone, $utcOffset] = $this->resolveTimezone($config->serverTimezone);
         $normalizedExitCode = $exitCode < 0 ? 1 : min(255, $exitCode);
         $cleanLine = trim($line);
@@ -191,6 +209,49 @@ final class TelemetryBuilder
             totals: $session->totals(),
             spans: $session->spans(),
             environment: $this->environmentCollector->collect($config, 'CLI', includePeakMemory: false),
+            context: null,
+        );
+    }
+
+    public function buildJobEvent(
+        string $jobClass,
+        string $queue,
+        string $connection,
+        int $attempts,
+        string $status,
+        TelemetrySession $session,
+        SeismoConfig $config,
+        float $durationMs,
+        ?float $queueWaitMs = null,
+        ?string $traceId = null,
+        ?string $parentType = null,
+        ?string $eventId = null,
+    ): JobEventPayload {
+        $id = $eventId ?? $session->eventId;
+        [$timezone, $utcOffset] = $this->resolveTimezone($config->serverTimezone);
+        $cleanJob = trim($jobClass);
+        $cleanQueue = trim($queue) !== '' ? trim($queue) : 'default';
+        $cleanConnection = trim($connection) !== '' ? trim($connection) : 'default';
+
+        return new JobEventPayload(
+            eventId: $this->limitBytes($id, 64),
+            occurredAt: CarbonImmutable::now('UTC')->toISOString() ?? CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.u\Z'),
+            serverTimezone: $timezone,
+            serverUtcOffset: $utcOffset,
+            host: self::resolveHost(),
+            job: $this->limitBytes($cleanJob !== '' ? $cleanJob : 'unknown', 255),
+            queue: $this->limitBytes($cleanQueue, 128),
+            connection: $this->limitBytes($cleanConnection, 64),
+            attempts: max(1, $attempts),
+            status: in_array($status, ['processed', 'failed', 'released'], true) ? $status : 'processed',
+            queueWaitMs: $queueWaitMs !== null ? round(max(0.0, $queueWaitMs), 2) : null,
+            durationMs: round(max(0.0, $durationMs), 2),
+            memoryMb: round(memory_get_peak_usage(true) / 1048576, 1),
+            traceId: $traceId !== null && $traceId !== '' ? $this->limitBytes($traceId, 64) : null,
+            parentType: in_array($parentType, ['request', 'command', 'job'], true) ? $parentType : null,
+            totals: $session->totals(),
+            spans: $session->spans(),
+            environment: $this->environmentCollector->collect($config, 'QUEUE', includePeakMemory: false),
             context: null,
         );
     }

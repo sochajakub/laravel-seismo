@@ -131,4 +131,14 @@ return [
             // Additional command patterns to skip (schedule:run, queue:*, horizon*, octane:*, seismo:* are always skipped).
         ],
     ],
+
+    'jobs' => [
+        'enabled' => (bool) env('SEISMO_JOBS_ENABLED', true),
+        'redis_connection' => env('SEISMO_REDIS_CONNECTION'), // null = default Redis connection
+        'buffer_max_items' => 50000,
+        'batch_size' => 500,
+        'ignore' => [
+            // Job class patterns to skip (connection 'sync' is always skipped).
+        ],
+    ],
 ];

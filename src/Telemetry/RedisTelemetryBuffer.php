@@ -23,6 +23,11 @@ final class RedisTelemetryBuffer implements TelemetryBuffer
         return 'seismo:commands:'.($host ?? TelemetryBuilder::resolveHost());
     }
 
+    public static function jobsKey(?string $host = null): string
+    {
+        return 'seismo:jobs:'.($host ?? TelemetryBuilder::resolveHost());
+    }
+
     public function push(string $key, string $jsonPayload, int $maxItems, ?string $connection = null): bool
     {
         try {

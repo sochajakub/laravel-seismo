@@ -10,6 +10,8 @@ final class TelemetryTracker
 
     public const int MAX_COMMAND_SPANS = 5000;
 
+    public const int MAX_JOB_SPANS = 5000;
+
     private TelemetrySession $requestSession;
 
     private bool $requestStartedExplicitly = false;
@@ -19,6 +21,9 @@ final class TelemetryTracker
 
     /** @var list<TelemetrySession> */
     private array $commandStack = [];
+
+    /** @var list<TelemetrySession> */
+    private array $jobStack = [];
 
     public function __construct(?float $startedAt = null)
     {
@@ -38,9 +43,15 @@ final class TelemetryTracker
      * Opens a session of its own for what runs after the response. A request handled inside another one ends here
      * too, and then this session belongs to the outer request, so its spans are assigned only once terminate ends.
      */
-    public function startAfterResponse(float $respondedAt): void
+    public function startAfterResponse(float $respondedAt, ?string $parentEventId = null): void
     {
-        $this->startRequestSession($respondedAt, explicit: false);
+        $this->requestStartedExplicitly = false;
+        $this->requestSession = new TelemetrySession(
+            startedAt: $respondedAt,
+            maxSpans: self::MAX_REQUEST_SPANS,
+            kind: 'request',
+            eventId: $parentEventId,
+        );
     }
 
     public function addHandledRequest(HandledRequest $handled): void
@@ -86,6 +97,7 @@ final class TelemetryTracker
             command: $command,
             line: $line,
             ignored: $ignored,
+            kind: 'command',
         );
     }
 
@@ -103,8 +115,49 @@ final class TelemetryTracker
         return $this->commandStack !== [];
     }
 
+    public function pushJob(
+        bool $ignored = false,
+        ?float $startedAt = null,
+        ?string $traceId = null,
+        ?string $parentType = null,
+        ?float $queueWaitMs = null,
+    ): void {
+        $this->jobStack[] = new TelemetrySession(
+            startedAt: $startedAt ?? microtime(true),
+            maxSpans: self::MAX_JOB_SPANS,
+            ignored: $ignored,
+            kind: 'job',
+            traceId: $traceId,
+            parentType: $parentType,
+            queueWaitMs: $queueWaitMs,
+        );
+    }
+
+    public function popJob(): ?TelemetrySession
+    {
+        if ($this->jobStack === []) {
+            return null;
+        }
+
+        return array_pop($this->jobStack);
+    }
+
+    public function isTrackingJob(): bool
+    {
+        return $this->jobStack !== [];
+    }
+
+    public function clearJobs(): void
+    {
+        $this->jobStack = [];
+    }
+
     public function activeSession(): TelemetrySession
     {
+        if ($this->jobStack !== []) {
+            return $this->jobStack[array_key_last($this->jobStack)];
+        }
+
         if ($this->commandStack !== []) {
             return $this->commandStack[array_key_last($this->commandStack)];
         }

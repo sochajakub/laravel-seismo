@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Verti\Seismo\Telemetry;
 
+use Illuminate\Support\Str;
 use Verti\Seismo\Data\SpanItem;
 use Verti\Seismo\Data\TelemetryTotals;
 
@@ -45,13 +46,22 @@ final class TelemetrySession
     /** @var list<array{index: ?int, startedAt: float, label: string}> */
     private array $openSteps = [];
 
+    public readonly string $eventId;
+
     public function __construct(
         public float $startedAt,
         private readonly int $maxSpans,
         public readonly ?string $command = null,
         public readonly ?string $line = null,
         public readonly bool $ignored = false,
-    ) {}
+        public readonly string $kind = 'request',
+        ?string $eventId = null,
+        public readonly ?string $traceId = null,
+        public readonly ?string $parentType = null,
+        public readonly ?float $queueWaitMs = null,
+    ) {
+        $this->eventId = $eventId ?? Str::uuid7()->toString();
+    }
 
     public function recordQuery(string $sql, float $durationMs): void
     {

@@ -29,6 +29,7 @@ final readonly class SeismoConfig
      * @param  list<string>  $requestsHeadersAllowlist
      * @param  list<string>  $requestsIgnore
      * @param  list<string>  $commandsIgnore
+     * @param  list<string>  $jobsIgnore
      */
     public function __construct(
         public bool $enabled,
@@ -79,6 +80,11 @@ final readonly class SeismoConfig
         public float $requestsTimelineSampleRate = 1.0,
         public bool $requestsBody = false,
         public bool $jobData = false,
+        public bool $jobsEnabled = true,
+        public ?string $jobsRedisConnection = null,
+        public int $jobsBufferMaxItems = 50000,
+        public int $jobsBatchSize = 500,
+        public array $jobsIgnore = [],
     ) {}
 
     /**
@@ -97,6 +103,7 @@ final readonly class SeismoConfig
         $requests = is_array($config['requests'] ?? null) ? $config['requests'] : [];
         $telemetry = is_array($config['telemetry'] ?? null) ? $config['telemetry'] : [];
         $commands = is_array($config['commands'] ?? null) ? $config['commands'] : [];
+        $jobs = is_array($config['jobs'] ?? null) ? $config['jobs'] : [];
 
         $redactHeaders = array_key_exists('redact_headers', $request) && is_array($request['redact_headers'])
             ? array_values(array_filter(
@@ -118,6 +125,10 @@ final readonly class SeismoConfig
 
         $commandsRedisConnection = is_string($commands['redis_connection'] ?? null) && $commands['redis_connection'] !== ''
             ? $commands['redis_connection']
+            : null;
+
+        $jobsRedisConnection = is_string($jobs['redis_connection'] ?? null) && $jobs['redis_connection'] !== ''
+            ? $jobs['redis_connection']
             : null;
 
         $serverTimezone = is_string($config['server_timezone'] ?? null) && $config['server_timezone'] !== ''
@@ -201,6 +212,14 @@ final readonly class SeismoConfig
             requestsTimelineSampleRate: max(0.0, min(1.0, (float) ($requests['timeline_sample_rate'] ?? 1.0))),
             requestsBody: (bool) ($requests['body'] ?? false),
             jobData: (bool) ($telemetry['job_data'] ?? false),
+            jobsEnabled: (bool) ($jobs['enabled'] ?? true),
+            jobsRedisConnection: $jobsRedisConnection,
+            jobsBufferMaxItems: max(1, (int) ($jobs['buffer_max_items'] ?? 50000)),
+            jobsBatchSize: max(1, min(500, (int) ($jobs['batch_size'] ?? 500))),
+            jobsIgnore: array_values(array_filter(
+                is_array($jobs['ignore'] ?? null) ? $jobs['ignore'] : [],
+                static fn (mixed $v): bool => is_string($v) && $v !== '',
+            )),
         );
     }
 
@@ -217,6 +236,11 @@ final readonly class SeismoConfig
     public function isCommandsConfigured(): bool
     {
         return $this->isConfigured() && $this->commandsEnabled;
+    }
+
+    public function isJobsConfigured(): bool
+    {
+        return $this->isConfigured() && $this->jobsEnabled;
     }
 
     public function hasSafeEndpoint(): bool

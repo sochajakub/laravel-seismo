@@ -15,10 +15,6 @@ final class TelemetryGate
      */
     public static function allows(Container $container, Application $fallbackApp): bool
     {
-        if ($container->make(ContextTracker::class)->isInQueueJob()) {
-            return false;
-        }
-
         $config = $container->make('config');
 
         if (! (bool) $config->get('seismo.enabled', false)) {
@@ -26,6 +22,14 @@ final class TelemetryGate
         }
 
         $tracker = $container->make(TelemetryTracker::class);
+
+        if ($tracker->isTrackingJob()) {
+            return (bool) $config->get('seismo.jobs.enabled', true) && ! $tracker->activeSession()->ignored;
+        }
+
+        if ($container->make(ContextTracker::class)->isInQueueJob()) {
+            return false;
+        }
 
         if ($tracker->isTrackingCommand()) {
             return (bool) $config->get('seismo.commands.enabled', true) && ! $tracker->activeSession()->ignored;

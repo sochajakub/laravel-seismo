@@ -7,6 +7,7 @@ namespace Verti\Seismo;
 use BackedEnum;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
+use GuzzleHttp\ClientInterface;
 use Illuminate\Cache\Events\CacheHit;
 use Illuminate\Cache\Events\CacheMissed;
 use Illuminate\Cache\Events\ForgettingKey;
@@ -27,6 +28,7 @@ use Illuminate\Foundation\Http\Kernel as HttpKernel;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Http\Client\Events\ResponseReceived;
+use Illuminate\Http\Client\Request as HttpClientRequest;
 use Illuminate\Http\Request;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Queue\Events\JobFailed;
@@ -57,7 +59,9 @@ use Verti\Seismo\Logging\SeismoLogHandler;
 use Verti\Seismo\Outbox\OutboxRepository;
 use Verti\Seismo\Support\Scrubber;
 use Verti\Seismo\Telemetry\DatabaseTelemetryBuffer;
+use Verti\Seismo\Telemetry\GuzzleTelemetryMiddleware;
 use Verti\Seismo\Telemetry\HandledRequest;
+use Verti\Seismo\Telemetry\OutgoingHttp;
 use Verti\Seismo\Telemetry\RedisTelemetryBuffer;
 use Verti\Seismo\Telemetry\TelemetryBuffer;
 use Verti\Seismo\Telemetry\TelemetryBuilder;
@@ -105,6 +109,8 @@ final class SeismoServiceProvider extends ServiceProvider
         $this->app->scoped(RequestCollector::class);
         $this->app->scoped(PayloadBuilder::class);
         $this->app->scoped(SeismoClient::class);
+
+        $this->registerGuzzleTelemetry();
     }
 
     public function boot(): void
@@ -115,6 +121,22 @@ final class SeismoServiceProvider extends ServiceProvider
         $this->registerLifecycleListeners();
         $this->registerBreadcrumbListeners();
         $this->registerTelemetryListeners();
+    }
+
+    private function registerGuzzleTelemetry(): void
+    {
+        $this->app->afterResolving(ClientInterface::class, static function (ClientInterface $client): void {
+            GuzzleTelemetryMiddleware::attachTo($client);
+        });
+
+        // The Google SDK builds its Guzzle client itself. Listen by class name so it stays an optional dependency.
+        $this->app->afterResolving('Google\Client', static function (object $google): void {
+            try {
+                GuzzleTelemetryMiddleware::attachTo($google->getHttpClient());
+            } catch (Throwable) {
+                // Never interfere with the Google SDK.
+            }
+        });
     }
 
     private function registerPublishing(): void
@@ -273,9 +295,8 @@ final class SeismoServiceProvider extends ServiceProvider
         $events->listen(RequestSending::class, function (RequestSending $event): void {
             try {
                 $container = Container::getInstance();
-                $config = $container->make('config');
 
-                if ($this->isSeismoEndpointUrl($event->request->url(), (string) $config->get('seismo.endpoint', ''))) {
+                if (OutgoingHttp::isSeismoEndpoint($container, $event->request->url())) {
                     return;
                 }
 
@@ -288,68 +309,11 @@ final class SeismoServiceProvider extends ServiceProvider
         });
 
         $events->listen(ResponseReceived::class, function (ResponseReceived $event): void {
-            try {
-                $container = Container::getInstance();
-                $config = $container->make('config');
-                $url = $event->request->url();
-
-                if ($this->isSeismoEndpointUrl($url, (string) $config->get('seismo.endpoint', ''))) {
-                    return;
-                }
-
-                if ($this->shouldRecordTelemetry($container)) {
-                    $label = TelemetryTracker::formatHttpLabel($event->request->method(), $url);
-                    $container->make(TelemetryTracker::class)->activeSession()->finishHttp(
-                        spl_object_id($event->request),
-                        $label,
-                        $event->response->status(),
-                    );
-                }
-
-                if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.http_client', true)) {
-                    return;
-                }
-
-                $cleanUrl = $container->make(Scrubber::class)->stripQueryString($url);
-                $method = strtoupper($event->request->method());
-                $status = $event->response->status();
-
-                $container->make(BreadcrumbBuffer::class)->record('HTTP', sprintf('%s %s -> %d', $method, $cleanUrl, $status));
-            } catch (Throwable) {
-                // Never interfere with outgoing HTTP calls.
-            }
+            $this->finishHttpCall($event->request, $event->response->status());
         });
 
         $events->listen(ConnectionFailed::class, function (ConnectionFailed $event): void {
-            try {
-                $container = Container::getInstance();
-                $config = $container->make('config');
-                $url = $event->request->url();
-
-                if ($this->isSeismoEndpointUrl($url, (string) $config->get('seismo.endpoint', ''))) {
-                    return;
-                }
-
-                if ($this->shouldRecordTelemetry($container)) {
-                    $label = TelemetryTracker::formatHttpLabel($event->request->method(), $url);
-                    $container->make(TelemetryTracker::class)->activeSession()->finishHttp(
-                        spl_object_id($event->request),
-                        $label,
-                        null,
-                    );
-                }
-
-                if (! (bool) $config->get('seismo.breadcrumbs.enabled', true) || ! (bool) $config->get('seismo.breadcrumbs.http_client', true)) {
-                    return;
-                }
-
-                $cleanUrl = $container->make(Scrubber::class)->stripQueryString($url);
-                $method = strtoupper($event->request->method());
-
-                $container->make(BreadcrumbBuffer::class)->record('HTTP', sprintf('%s %s -> CONNECTION_FAILED', $method, $cleanUrl));
-            } catch (Throwable) {
-                // Never interfere with outgoing HTTP calls.
-            }
+            $this->finishHttpCall($event->request, null);
         });
 
         $events->listen(MessageLogged::class, function (MessageLogged $event): void {
@@ -905,13 +869,28 @@ final class SeismoServiceProvider extends ServiceProvider
         return $jobName;
     }
 
-    private function isSeismoEndpointUrl(string $url, string $endpoint): bool
+    private function finishHttpCall(HttpClientRequest $request, ?int $status): void
     {
-        if ($endpoint === '') {
-            return false;
-        }
+        try {
+            $container = Container::getInstance();
+            $url = $request->url();
 
-        return str_starts_with($url, rtrim($endpoint, '/').'/api/v1/');
+            if (OutgoingHttp::isSeismoEndpoint($container, $url)) {
+                return;
+            }
+
+            if ($this->shouldRecordTelemetry($container)) {
+                $container->make(TelemetryTracker::class)->activeSession()->finishHttp(
+                    spl_object_id($request),
+                    TelemetryTracker::formatHttpLabel($request->method(), $url),
+                    $status,
+                );
+            }
+
+            OutgoingHttp::recordBreadcrumb($container, $request->method(), $url, $status);
+        } catch (Throwable) {
+            // Never interfere with outgoing HTTP calls.
+        }
     }
 
     /**

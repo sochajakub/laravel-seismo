@@ -198,6 +198,26 @@ public function handle(Request $request, Closure $next): mixed
 
 > **Note:** `STEP` spans (package v2.4.0+) require a Seismo server that accepts them. Older servers reject the whole batch with HTTP 400, so deploy the server first.
 
+## Outgoing HTTP calls
+
+`HTTP` spans and breadcrumbs cover:
+
+- Laravel's `Http::` client,
+- every `GuzzleHttp\Client` resolved from the container (constructor injection, `app(Client::class)`, `app(Client::class, ['config' => [...]])`),
+- every `Google\Client` resolved from the container.
+
+A client created with `new Client()` is invisible, because Guzzle has no global hook. Resolve it from the container, or add the middleware by hand where an SDK builds its own client, e.g. Firebase:
+
+```php
+use Verti\Seismo\Telemetry\GuzzleTelemetryMiddleware;
+
+$factory->withHttpClientOptions(
+    HttpClientOptions::default()->withGuzzleMiddleware(new GuzzleTelemetryMiddleware, GuzzleTelemetryMiddleware::NAME)
+);
+```
+
+`totals.http_ms` is the time with at least one call in flight, so parallel calls are not added up. `totals.http_count` counts every call.
+
 ## Testing & Code Style
 
 ```bash

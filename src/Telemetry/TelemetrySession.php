@@ -40,6 +40,9 @@ final class TelemetrySession
     /** @var array<int, float> */
     private array $pendingHttp = [];
 
+    /** @var list<array{float, float}> */
+    private array $httpIntervals = [];
+
     /** @var array<int, float> */
     private array $pendingMail = [];
 
@@ -141,29 +144,46 @@ final class TelemetrySession
 
     public function finishHttp(int $objectId, string $label, ?int $status): void
     {
+        $startedAt = $this->pendingHttp[$objectId] ?? microtime(true);
+        unset($this->pendingHttp[$objectId]);
+
+        $this->recordHttp($startedAt, $label, $status);
+    }
+
+    public function recordHttp(float $startedAt, string $label, ?int $status): void
+    {
         if ($this->ignored) {
             return;
         }
 
         $now = microtime(true);
-        $start = $this->pendingHttp[$objectId] ?? null;
-        unset($this->pendingHttp[$objectId]);
-
-        $durationMs = $start !== null ? max(0.0, ($now - $start) * 1000.0) : 0.0;
-        $offsetMs = $start !== null
-            ? max(0.0, ($start - $this->startedAt) * 1000.0)
-            : max(0.0, ($now - $this->startedAt) * 1000.0);
 
         $this->httpCount++;
-        $this->httpMs += $durationMs;
+        $this->addHttpTime($startedAt, $now);
 
         $this->appendSpan(new SpanItem(
             type: 'HTTP',
-            offsetMs: $offsetMs,
-            durationMs: $durationMs,
+            offsetMs: max(0.0, ($startedAt - $this->startedAt) * 1000.0),
+            durationMs: max(0.0, ($now - $startedAt) * 1000.0),
             label: $label,
             status: $status,
         ));
+    }
+
+    /**
+     * Parallel calls count once, so the total never exceeds the time the run waited for them.
+     * Calls are added in the order they end, so a new one can overlap only the latest intervals.
+     */
+    private function addHttpTime(float $startedAt, float $endedAt): void
+    {
+        while ($this->httpIntervals !== [] && $this->httpIntervals[array_key_last($this->httpIntervals)][1] >= $startedAt) {
+            [$start, $end] = array_pop($this->httpIntervals);
+            $this->httpMs -= ($end - $start) * 1000.0;
+            $startedAt = min($startedAt, $start);
+        }
+
+        $this->httpIntervals[] = [$startedAt, $endedAt];
+        $this->httpMs += max(0.0, ($endedAt - $startedAt) * 1000.0);
     }
 
     public function acceptsJobData(): bool

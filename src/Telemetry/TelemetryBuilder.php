@@ -10,8 +10,10 @@ use DateTimeZone;
 use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
 use Verti\Seismo\Collectors\EnvironmentCollector;
 use Verti\Seismo\Data\CommandEventPayload;
@@ -54,6 +56,8 @@ final class TelemetryBuilder
     ];
 
     private const int MAX_REQUEST_BODY_BYTES = 8192;
+
+    private const int MAX_RESPONSE_BODY_BYTES = 8192;
 
     public function __construct(
         private readonly EnvironmentCollector $environmentCollector,
@@ -155,6 +159,7 @@ final class TelemetryBuilder
             environment: $includeSpans ? $this->environmentCollector->collect($config, 'HTTP', includePeakMemory: false) : null,
             context: null,
             terminateMs: $terminateMs,
+            response: $includeSpans && $status >= 400 ? $this->collectResponseMetadata($response, $config) : null,
         );
     }
 
@@ -286,6 +291,50 @@ final class TelemetryBuilder
         }
 
         return $metadata;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function collectResponseMetadata(Response $response, SeismoConfig $config): ?array
+    {
+        if ($response instanceof StreamedResponse || $response instanceof BinaryFileResponse) {
+            return null;
+        }
+
+        try {
+            $content = $response->getContent();
+
+            if (! is_string($content) || trim($content) === '') {
+                return null;
+            }
+
+            $trimmed = ltrim($content);
+            $contentType = strtolower((string) $response->headers->get('Content-Type', ''));
+            $looksJson = str_contains($contentType, 'json')
+                || str_starts_with($trimmed, '{')
+                || str_starts_with($trimmed, '[');
+
+            if ($looksJson) {
+                $decoded = json_decode($content, true);
+
+                if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+                    if ($decoded === []) {
+                        return null;
+                    }
+
+                    return [
+                        'body' => $this->scrubber->scrubArray($decoded, $config, self::MAX_RESPONSE_BODY_BYTES),
+                    ];
+                }
+            }
+
+            return [
+                'body' => $this->scrubber->truncateString($content, self::MAX_RESPONSE_BODY_BYTES),
+            ];
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     /**

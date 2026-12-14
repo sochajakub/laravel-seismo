@@ -10,6 +10,7 @@ final readonly class RequestEventPayload
      * @param  list<SpanItem>|null  $spans
      * @param  array<string, mixed>|null  $request
      * @param  array<string, string>|null  $context
+     * @param  array<string, mixed>|null  $response
      */
     public function __construct(
         public string $eventId,
@@ -30,6 +31,7 @@ final readonly class RequestEventPayload
         public ?EnvironmentData $environment = null,
         public ?array $context = null,
         public ?float $terminateMs = null,
+        public ?array $response = null,
     ) {}
 
     /**
@@ -80,6 +82,10 @@ final readonly class RequestEventPayload
 
             if ($this->request !== null && $this->request !== []) {
                 $data['request'] = $this->request;
+            }
+
+            if ($this->response !== null && $this->response !== []) {
+                $data['response'] = $this->response;
             }
 
             if ($this->environment !== null) {

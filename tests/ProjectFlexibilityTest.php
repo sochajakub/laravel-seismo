@@ -54,6 +54,27 @@ final class ProjectFlexibilityTest extends TestCase
         $this->assertArrayNotHasKey('app_version', $body['environment']);
     }
 
+    public function test_dev_build_version_file_sends_full_app_version(): void
+    {
+        Http::fake([
+            'https://seismo.example.com/api/v1/ingest' => Http::response([], 202),
+        ]);
+
+        $versionFile = sys_get_temp_dir().'/seismo-dev-version-'.uniqid();
+        file_put_contents($versionFile, "1.11.15+dev.95\n");
+        config()->set('seismo.version_file', $versionFile);
+        $this->app->make(EnvironmentCollector::class)->clearVersionCache();
+
+        try {
+            Seismo::info('Checking dev build version');
+        } finally {
+            @unlink($versionFile);
+        }
+
+        $body = json_decode(Http::recorded()[0][0]->body(), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame('1.11.15+dev.95', $body['environment']['app_version']);
+    }
+
     public function test_missing_client_headers_omits_client_by_default(): void
     {
         Http::fake([

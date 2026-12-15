@@ -57,7 +57,7 @@ final class EnvironmentCollector
 
         $version = trim($contents);
 
-        if (preg_match('/^\d+\.\d+\.\d+$/', $version) !== 1) {
+        if (preg_match('/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/', $version) !== 1) {
             return $this->versionCache[$path] = null;
         }
 

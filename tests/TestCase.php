@@ -7,9 +7,17 @@ namespace Verti\Seismo\Tests;
 use Orchestra\Testbench\TestCase as Orchestra;
 use Verti\Seismo\Facades\Seismo;
 use Verti\Seismo\SeismoServiceProvider;
+use Verti\Seismo\Telemetry\OctaneWorkerState;
 
 abstract class TestCase extends Orchestra
 {
+    protected function tearDown(): void
+    {
+        OctaneWorkerState::reset();
+
+        parent::tearDown();
+    }
+
     protected function getPackageProviders($app): array
     {
         return [

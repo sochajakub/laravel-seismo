@@ -20,6 +20,7 @@ use Verti\Seismo\Data\CommandEventPayload;
 use Verti\Seismo\Data\JobEventPayload;
 use Verti\Seismo\Data\RequestEventPayload;
 use Verti\Seismo\Data\SeismoConfig;
+use Verti\Seismo\Data\WorkerData;
 use Verti\Seismo\Support\Scrubber;
 
 final class TelemetryBuilder
@@ -134,6 +135,7 @@ final class TelemetryBuilder
         ?string $eventId = null,
         ?CarbonImmutable $respondedAt = null,
         ?float $terminateMs = null,
+        ?WorkerData $worker = null,
     ): ?RequestEventPayload {
         $method = strtoupper($request->method());
 
@@ -178,6 +180,7 @@ final class TelemetryBuilder
             context: null,
             terminateMs: $terminateMs,
             response: $includeSpans && $status >= 400 ? $this->collectResponseMetadata($response, $config) : null,
+            worker: $worker,
         );
     }
 

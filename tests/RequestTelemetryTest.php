@@ -15,6 +15,7 @@ use RuntimeException;
 use Symfony\Component\HttpFoundation\Response;
 use Verti\Seismo\Data\TelemetryTotals;
 use Verti\Seismo\SeismoClient;
+use Verti\Seismo\Telemetry\OctaneWorkerState;
 use Verti\Seismo\Telemetry\RedisTelemetryBuffer;
 use Verti\Seismo\Telemetry\SpanSampler;
 use Verti\Seismo\Telemetry\TelemetryBuffer;
@@ -323,6 +324,91 @@ final class RequestTelemetryTest extends TestCase
         $events = $this->buffer->decoded(RedisTelemetryBuffer::requestsKey());
         $this->assertCount(1, $events);
         $this->assertLessThan(round(memory_get_usage(true) / 1048576, 1) + 32.0, $events[0]['memory_mb']);
+    }
+
+    public function test_octane_requests_share_worker_id_and_increment_counter(): void
+    {
+        config()->set('seismo.requests.timeline_sample_rate', 0.0);
+        Route::get('/api/v1/ping', static fn () => response()->json(['ok' => true]));
+
+        Event::dispatch('Laravel\Octane\Events\RequestReceived');
+        $this->get('/api/v1/ping')->assertOk();
+        $this->app->terminate();
+        Event::dispatch('Laravel\Octane\Events\RequestTerminated');
+
+        Event::dispatch('Laravel\Octane\Events\RequestReceived');
+        $this->get('/api/v1/ping')->assertOk();
+        $this->app->terminate();
+        Event::dispatch('Laravel\Octane\Events\RequestTerminated');
+
+        $events = $this->buffer->decoded(RedisTelemetryBuffer::requestsKey());
+        $this->assertCount(2, $events);
+        $this->assertArrayNotHasKey('spans', $events[0]);
+        $this->assertArrayNotHasKey('spans', $events[1]);
+
+        $first = $events[0]['worker'] ?? null;
+        $second = $events[1]['worker'] ?? null;
+        $this->assertIsArray($first);
+        $this->assertIsArray($second);
+
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{8}$/', $first['id']);
+        $this->assertSame($first['id'], $second['id']);
+        $this->assertSame(1, $first['requests']);
+        $this->assertSame(2, $second['requests']);
+
+        foreach ([$first, $second] as $worker) {
+            $this->assertIsNumeric($worker['memory_used_mb']);
+            $this->assertIsNumeric($worker['memory_real_mb']);
+            $this->assertGreaterThan(0, $worker['memory_used_mb']);
+            $this->assertGreaterThanOrEqual($worker['memory_used_mb'], $worker['memory_real_mb']);
+            $this->assertIsInt($worker['gc_runs']);
+            $this->assertIsInt($worker['gc_collected']);
+            $this->assertIsInt($worker['gc_roots']);
+            $this->assertIsInt($worker['uptime_s']);
+            $this->assertGreaterThanOrEqual(0, $worker['uptime_s']);
+        }
+    }
+
+    public function test_non_octane_request_omits_worker_field(): void
+    {
+        Route::get('/api/v1/fpm', static fn () => response()->json(['ok' => true]));
+
+        $this->get('/api/v1/fpm')->assertOk();
+        $this->app->terminate();
+
+        $events = $this->buffer->decoded(RedisTelemetryBuffer::requestsKey());
+        $this->assertCount(1, $events);
+        $this->assertArrayNotHasKey('worker', $events[0]);
+    }
+
+    public function test_octane_worker_counter_counts_ignored_requests(): void
+    {
+        config()->set('seismo.requests.ignore', ['/api/v1/health']);
+        Route::get('/api/v1/ping', static fn () => response()->json(['ok' => true]));
+        Route::get('/api/v1/health', static fn () => response()->json(['ok' => true]));
+
+        foreach (['/api/v1/ping', '/api/v1/health', '/api/v1/ping'] as $path) {
+            Event::dispatch('Laravel\Octane\Events\RequestReceived');
+            $this->get($path)->assertOk();
+            $this->app->terminate();
+            Event::dispatch('Laravel\Octane\Events\RequestTerminated');
+        }
+
+        $events = $this->buffer->decoded(RedisTelemetryBuffer::requestsKey());
+        $this->assertCount(2, $events);
+        $this->assertSame(1, $events[0]['worker']['requests']);
+        $this->assertSame(3, $events[1]['worker']['requests']);
+        $this->assertSame($events[0]['worker']['id'], $events[1]['worker']['id']);
+    }
+
+    public function test_memory_limit_parser_handles_php_ini_shorthands(): void
+    {
+        $this->assertSame(384, OctaneWorkerState::parseMemoryLimitMb('384M'));
+        $this->assertSame(256, OctaneWorkerState::parseMemoryLimitMb('256m'));
+        $this->assertSame(1024, OctaneWorkerState::parseMemoryLimitMb('1G'));
+        $this->assertSame(256, OctaneWorkerState::parseMemoryLimitMb('268435456'));
+        $this->assertSame(0, OctaneWorkerState::parseMemoryLimitMb('-1'));
+        $this->assertSame(0, OctaneWorkerState::parseMemoryLimitMb(''));
     }
 
     public function test_query_offset_uses_tracker_start_time(): void

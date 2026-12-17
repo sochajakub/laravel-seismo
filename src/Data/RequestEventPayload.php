@@ -32,6 +32,7 @@ final readonly class RequestEventPayload
         public ?array $context = null,
         public ?float $terminateMs = null,
         public ?array $response = null,
+        public ?WorkerData $worker = null,
     ) {}
 
     /**
@@ -65,6 +66,10 @@ final readonly class RequestEventPayload
 
         if ($this->memoryMb !== null) {
             $data['memory_mb'] = round(max(0.0, $this->memoryMb), 1);
+        }
+
+        if ($this->worker !== null) {
+            $data['worker'] = $this->worker->toArray();
         }
 
         if ($this->userId !== null && $this->userId !== '') {

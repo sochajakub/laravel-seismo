@@ -61,6 +61,7 @@ use Verti\Seismo\Support\Scrubber;
 use Verti\Seismo\Telemetry\DatabaseTelemetryBuffer;
 use Verti\Seismo\Telemetry\GuzzleTelemetryMiddleware;
 use Verti\Seismo\Telemetry\HandledRequest;
+use Verti\Seismo\Telemetry\OctaneWorkerState;
 use Verti\Seismo\Telemetry\OutgoingHttp;
 use Verti\Seismo\Telemetry\RedisTelemetryBuffer;
 use Verti\Seismo\Telemetry\TelemetryBuffer;
@@ -185,16 +186,18 @@ final class SeismoServiceProvider extends ServiceProvider
         // Listen by class name so laravel/octane stays an optional dependency.
         // Always resolve from Container::getInstance() so Octane's cloned $sandbox is targeted.
         $events->listen('Laravel\Octane\Events\RequestReceived', function (): void {
+            // Snapshot worker baseline before resetting peak or allocating request-scoped services.
+            OctaneWorkerState::onRequestReceived();
+            memory_reset_peak_usage();
             $container = Container::getInstance();
             $container->make(BreadcrumbBuffer::class)->reset();
             $container->make(ContextTracker::class)->enterHttpRequest();
             $container->make(TelemetryTracker::class)->resetRequest(microtime(true), explicit: true);
-            // Under Octane the worker serves many requests, so without this memory_mb would be the peak of the whole worker
-            memory_reset_peak_usage();
         });
 
         $events->listen('Laravel\Octane\Events\RequestTerminated', function (): void {
             $this->finishHandledRequests();
+            OctaneWorkerState::clearCurrent();
             $container = Container::getInstance();
             $container->make(BreadcrumbBuffer::class)->reset();
             $container->make(ContextTracker::class)->leaveHttpRequest();
@@ -381,6 +384,7 @@ final class SeismoServiceProvider extends ServiceProvider
                     config: $config,
                     durationMs: max(0.0, ($endedAt - $startedAt) * 1000.0),
                     respondedAt: CarbonImmutable::now('UTC'),
+                    worker: OctaneWorkerState::current(),
                 ));
             } catch (Throwable) {
                 // Never interfere with HTTP responses.
@@ -776,6 +780,7 @@ final class SeismoServiceProvider extends ServiceProvider
                     $handled->durationMs,
                     respondedAt: $handled->respondedAt,
                     terminateMs: $index === $last ? ($finishedAt - $afterResponse->startedAt) * 1000.0 : null,
+                    worker: $handled->worker,
                 );
 
                 if ($payload === null) {

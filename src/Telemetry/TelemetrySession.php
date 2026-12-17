@@ -49,6 +49,9 @@ final class TelemetrySession
     /** @var list<array{index: ?int, startedAt: float, label: string}> */
     private array $openSteps = [];
 
+    /** @var array<string, mixed> */
+    private array $context = [];
+
     public readonly string $eventId;
 
     public function __construct(
@@ -321,6 +324,26 @@ final class TelemetrySession
     }
 
     /**
+     * @param  array<string, mixed>  $context
+     */
+    public function addContext(array $context): void
+    {
+        if ($this->ignored || $context === []) {
+            return;
+        }
+
+        $this->context = array_merge($this->context, $context);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function context(): array
+    {
+        return $this->context;
+    }
+
+    /**
      * Adds only the spans: the totals describe the time up to the response, like duration_ms.
      */
     public function appendTerminatePhase(self $afterResponse, float $responseOffsetMs): void
@@ -328,6 +351,8 @@ final class TelemetrySession
         foreach ($afterResponse->spans as $span) {
             $this->appendSpan($span->inTerminatePhase($responseOffsetMs));
         }
+
+        $this->addContext($afterResponse->context);
     }
 
     private function appendSpan(SpanItem $span): void

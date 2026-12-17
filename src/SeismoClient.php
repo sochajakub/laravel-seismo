@@ -173,6 +173,28 @@ final class SeismoClient
         }
     }
 
+    /**
+     * Attaches structured context (e.g. a command's run summary) to the active request, command, or job telemetry event.
+     *
+     * @param  array<string, mixed>  $context
+     */
+    public function addContext(array $context): void
+    {
+        if ($context === []) {
+            return;
+        }
+
+        try {
+            $container = Container::getInstance();
+
+            if (TelemetryGate::allows($container, $this->app)) {
+                $container->make(TelemetryTracker::class)->activeSession()->addContext($context);
+            }
+        } catch (Throwable) {
+            // Never fail application logic from context recording.
+        }
+    }
+
     public function config(): SeismoConfig
     {
         $raw = $this->configRepository->get('seismo', []);

@@ -9,7 +9,7 @@ final readonly class RequestEventPayload
     /**
      * @param  list<SpanItem>|null  $spans
      * @param  array<string, mixed>|null  $request
-     * @param  array<string, string>|null  $context
+     * @param  array<string, mixed>|null  $context
      * @param  array<string, mixed>|null  $response
      */
     public function __construct(

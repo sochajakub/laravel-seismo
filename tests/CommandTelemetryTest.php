@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Http;
 use RuntimeException;
 use Symfony\Component\Console\Input\StringInput;
 use Symfony\Component\Console\Output\NullOutput;
+use Verti\Seismo\Facades\Seismo;
 use Verti\Seismo\Telemetry\RedisTelemetryBuffer;
 use Verti\Seismo\Telemetry\TelemetryBuffer;
 use Verti\Seismo\Tests\Support\InMemoryTelemetryBuffer;
@@ -68,6 +69,48 @@ final class CommandTelemetryTest extends TestCase
             $this->assertSame('select ? as day', $cmd['spans'][0]['label']);
             $this->assertArrayHasKey('environment', $cmd);
             $this->assertArrayHasKey('memory_mb', $cmd);
+            $this->assertArrayNotHasKey('context', $cmd);
+
+            return true;
+        });
+    }
+
+    public function test_command_context_is_merged_scrubbed_and_sent_in_payload(): void
+    {
+        Http::fake([
+            'https://seismo.example.com/api/v1/commands' => Http::response(['accepted' => 1], 202),
+        ]);
+
+        Artisan::command('league:summarize', function (): int {
+            Seismo::addContext([
+                'pairs' => 2,
+                'pairs_per_slot' => ['21:00' => 2],
+                'api_key' => 'super-secret-value',
+            ]);
+            Seismo::addContext([
+                'rejected' => ['no_opponent' => 1],
+            ]);
+
+            return 0;
+        });
+
+        $this->artisan('league:summarize')->assertExitCode(0);
+
+        Http::assertSent(function (HttpClientRequest $request): bool {
+            if ($request->url() !== 'https://seismo.example.com/api/v1/commands') {
+                return false;
+            }
+
+            $body = json_decode($request->body(), true, flags: JSON_THROW_ON_ERROR);
+            $cmd = $body['commands'][0];
+
+            $this->assertSame('league:summarize', $cmd['command']);
+            $this->assertSame([
+                'pairs' => 2,
+                'pairs_per_slot' => ['21:00' => 2],
+                'api_key' => '[REDACTED]',
+                'rejected' => ['no_opponent' => 1],
+            ], $cmd['context']);
 
             return true;
         });

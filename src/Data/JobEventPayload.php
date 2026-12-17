@@ -8,7 +8,7 @@ final readonly class JobEventPayload
 {
     /**
      * @param  list<SpanItem>|null  $spans
-     * @param  array<string, string>|null  $context
+     * @param  array<string, mixed>|null  $context
      */
     public function __construct(
         public string $eventId,

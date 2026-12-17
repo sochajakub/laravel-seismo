@@ -177,7 +177,7 @@ final class TelemetryBuilder
             spans: $includeSpans ? $session->spans() : null,
             request: $includeSpans ? $this->collectRequestMetadata($request, $config) : null,
             environment: $includeSpans ? $this->environmentCollector->collect($config, 'HTTP', includePeakMemory: false) : null,
-            context: null,
+            context: $includeSpans ? $this->collectSessionContext($session, $config) : null,
             terminateMs: $terminateMs,
             response: $includeSpans && $status >= 400 ? $this->collectResponseMetadata($response, $config) : null,
             worker: $worker,
@@ -212,7 +212,7 @@ final class TelemetryBuilder
             totals: $session->totals(),
             spans: $session->spans(),
             environment: $this->environmentCollector->collect($config, 'CLI', includePeakMemory: false),
-            context: null,
+            context: $this->collectSessionContext($session, $config),
         );
     }
 
@@ -255,8 +255,22 @@ final class TelemetryBuilder
             totals: $session->totals(),
             spans: $session->spans(),
             environment: $this->environmentCollector->collect($config, 'QUEUE', includePeakMemory: false),
-            context: null,
+            context: $this->collectSessionContext($session, $config),
         );
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function collectSessionContext(TelemetrySession $session, SeismoConfig $config): ?array
+    {
+        $context = $session->context();
+
+        if ($context === []) {
+            return null;
+        }
+
+        return $this->scrubber->scrubArray($context, $config);
     }
 
     public static function resolveHost(): string

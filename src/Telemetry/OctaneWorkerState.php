@@ -20,6 +20,8 @@ final class OctaneWorkerState
 
     private static int $memoryLimitMb = 0;
 
+    private static int $requestLimit = 0;
+
     private static ?WorkerData $current = null;
 
     public static function onRequestReceived(?float $now = null): WorkerData
@@ -30,6 +32,7 @@ final class OctaneWorkerState
             self::$id = bin2hex(random_bytes(4));
             self::$startedAt = $timestamp;
             self::$memoryLimitMb = self::parseMemoryLimitMb((string) ini_get('memory_limit'));
+            self::$requestLimit = self::readRequestLimit();
         }
 
         self::$requests++;
@@ -46,9 +49,20 @@ final class OctaneWorkerState
             gcRoots: (int) ($gc['roots'] ?? 0),
             uptimeS: max(0, (int) round($timestamp - (self::$startedAt ?? $timestamp))),
             memoryLimitMb: self::$memoryLimitMb,
+            requestLimit: self::$requestLimit,
         );
 
         return self::$current;
+    }
+
+    /**
+     * `octane:frankenphp --max-requests` reaches the worker script as MAX_REQUESTS. 0 = unknown.
+     */
+    private static function readRequestLimit(): int
+    {
+        $raw = $_ENV['MAX_REQUESTS'] ?? $_SERVER['MAX_REQUESTS'] ?? getenv('MAX_REQUESTS');
+
+        return is_numeric($raw) ? max(0, (int) $raw) : 0;
     }
 
     public static function parseMemoryLimitMb(string $raw): int
@@ -95,6 +109,7 @@ final class OctaneWorkerState
         self::$requests = 0;
         self::$startedAt = null;
         self::$memoryLimitMb = 0;
+        self::$requestLimit = 0;
         self::$current = null;
     }
 }

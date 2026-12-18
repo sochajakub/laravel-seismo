@@ -401,6 +401,24 @@ final class RequestTelemetryTest extends TestCase
         $this->assertSame($events[0]['worker']['id'], $events[1]['worker']['id']);
     }
 
+    public function test_octane_worker_reports_request_limit_only_when_known(): void
+    {
+        $previous = $_ENV['MAX_REQUESTS'] ?? null;
+
+        try {
+            $_ENV['MAX_REQUESTS'] = '5000';
+            $this->assertSame(5000, OctaneWorkerState::onRequestReceived()->toArray()['request_limit'] ?? null);
+
+            OctaneWorkerState::reset();
+            unset($_ENV['MAX_REQUESTS']);
+            $this->assertArrayNotHasKey('request_limit', OctaneWorkerState::onRequestReceived()->toArray());
+        } finally {
+            if ($previous !== null) {
+                $_ENV['MAX_REQUESTS'] = $previous;
+            }
+        }
+    }
+
     public function test_memory_limit_parser_handles_php_ini_shorthands(): void
     {
         $this->assertSame(384, OctaneWorkerState::parseMemoryLimitMb('384M'));

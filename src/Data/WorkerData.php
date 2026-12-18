@@ -16,6 +16,7 @@ final readonly class WorkerData
         public int $gcRoots,
         public int $uptimeS,
         public int $memoryLimitMb = 0,
+        public int $requestLimit = 0,
     ) {}
 
     /**
@@ -36,6 +37,10 @@ final readonly class WorkerData
 
         if ($this->memoryLimitMb > 0) {
             $data['memory_limit_mb'] = $this->memoryLimitMb;
+        }
+
+        if ($this->requestLimit > 0) {
+            $data['request_limit'] = $this->requestLimit;
         }
 
         return $data;

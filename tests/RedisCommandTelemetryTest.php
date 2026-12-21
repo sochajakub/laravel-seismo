@@ -26,7 +26,9 @@ final class RedisCommandTelemetryTest extends TestCase
     {
         parent::defineEnvironment($app);
 
-        $app['config']->set('seismo.telemetry.redis_commands.enabled', $this->name() !== 'test_commands_are_not_recorded_unless_enabled');
+        if ($this->name() === 'test_commands_are_not_recorded_when_disabled') {
+            $app['config']->set('seismo.telemetry.redis_commands.enabled', false);
+        }
     }
 
     protected function setUp(): void
@@ -111,7 +113,7 @@ final class RedisCommandTelemetryTest extends TestCase
         $this->assertSame([], $this->buffer->decoded(RedisTelemetryBuffer::requestsKey())[0]['spans'] ?? []);
     }
 
-    public function test_commands_are_not_recorded_unless_enabled(): void
+    public function test_commands_are_not_recorded_when_disabled(): void
     {
         Route::get('/api/v1/off', function () {
             $this->command('set', ['atomic_lock_request:7', 'owner', 'EX', 35, 'NX'], 0.4);
@@ -125,7 +127,7 @@ final class RedisCommandTelemetryTest extends TestCase
         $this->assertFalse((new ReflectionProperty($this->app->make('redis'), 'events'))->getValue($this->app->make('redis')));
     }
 
-    public function test_redis_manager_dispatches_command_events_when_enabled(): void
+    public function test_redis_manager_dispatches_command_events_by_default(): void
     {
         $manager = $this->app->make('redis');
 

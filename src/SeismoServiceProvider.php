@@ -601,7 +601,7 @@ final class SeismoServiceProvider extends ServiceProvider
     {
         $config = $this->app->make('config');
 
-        if (! (bool) $config->get('seismo.telemetry.redis_commands.enabled', false)) {
+        if (! (bool) $config->get('seismo.telemetry.redis_commands.enabled', true)) {
             return;
         }
 

@@ -14,7 +14,9 @@ use Illuminate\Cache\Events\ForgettingKey;
 use Illuminate\Cache\Events\KeyForgotten;
 use Illuminate\Cache\Events\KeyWritten;
 use Illuminate\Cache\Events\RetrievingKey;
+use Illuminate\Cache\Events\RetrievingManyKeys;
 use Illuminate\Cache\Events\WritingKey;
+use Illuminate\Cache\Events\WritingManyKeys;
 use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Container\Container;
@@ -63,6 +65,7 @@ use Verti\Seismo\Telemetry\GuzzleTelemetryMiddleware;
 use Verti\Seismo\Telemetry\HandledRequest;
 use Verti\Seismo\Telemetry\OctaneWorkerState;
 use Verti\Seismo\Telemetry\OutgoingHttp;
+use Verti\Seismo\Telemetry\RedisCommandLabel;
 use Verti\Seismo\Telemetry\RedisTelemetryBuffer;
 use Verti\Seismo\Telemetry\TelemetryBuffer;
 use Verti\Seismo\Telemetry\TelemetryBuilder;
@@ -523,6 +526,12 @@ final class SeismoServiceProvider extends ServiceProvider
             $this->handleCacheTelemetry(fn (TelemetrySession $session) => $session->finishCacheOperation('delete', 'delete', $event->key, $event->storeName), $event->key);
         });
 
+        $events->listen([RetrievingManyKeys::class, WritingManyKeys::class], function (): void {
+            $this->handleCacheTelemetry(fn (TelemetrySession $session) => $session->startCacheBatch(), '');
+        });
+
+        $this->registerRedisCommandTelemetry($events);
+
         $events->listen(JobQueued::class, function (JobQueued $event): void {
             try {
                 $container = Container::getInstance();
@@ -582,6 +591,63 @@ final class SeismoServiceProvider extends ServiceProvider
         });
 
         $this->registerQueueJobTelemetry($events);
+    }
+
+    /**
+     * Locks, add(), increment() and the Redis rate limiter never reach the cache events above.
+     * Event and manager are named by string, so illuminate/redis stays an optional dependency.
+     */
+    private function registerRedisCommandTelemetry(Dispatcher $events): void
+    {
+        $config = $this->app->make('config');
+
+        if (! (bool) $config->get('seismo.telemetry.redis_commands.enabled', true)) {
+            return;
+        }
+
+        $ignored = array_fill_keys(array_filter(
+            (array) $config->get('seismo.telemetry.redis_commands.ignore_connections', ['horizon']),
+            is_string(...),
+        ), true);
+
+        $this->callAfterResolving('redis', static function (object $redis) use ($events): void {
+            if (! method_exists($redis, 'enableEvents') || ! method_exists($redis, 'connections')) {
+                return;
+            }
+
+            $redis->enableEvents();
+
+            // Connections opened before this point were configured without a dispatcher.
+            foreach ($redis->connections() ?? [] as $connection) {
+                $connection->setEventDispatcher($events);
+            }
+        });
+
+        $events->listen('Illuminate\Redis\Events\CommandExecuted', function (object $event) use ($ignored): void {
+            try {
+                $connection = (string) ($event->connectionName ?? '');
+
+                if (isset($ignored[$connection])) {
+                    return;
+                }
+
+                $label = RedisCommandLabel::make($connection, (string) $event->command, (array) $event->parameters);
+
+                if (str_contains($label, 'seismo:')) {
+                    return;
+                }
+
+                $container = Container::getInstance();
+
+                if (! $this->shouldRecordTelemetry($container)) {
+                    return;
+                }
+
+                $container->make(TelemetryTracker::class)->activeSession()->recordRedisCommand($label, (float) ($event->time ?? 0.0));
+            } catch (Throwable) {
+                // Never interfere with Redis commands.
+            }
+        });
     }
 
     private function registerQueueJobTelemetry(Dispatcher $events): void

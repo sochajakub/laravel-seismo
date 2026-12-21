@@ -37,6 +37,8 @@ final class TelemetrySession
     /** @var array<string, list<float>> */
     private array $pendingCache = [];
 
+    private bool $cacheBatchOpen = false;
+
     /** @var array<int, float> */
     private array $pendingHttp = [];
 
@@ -104,6 +106,8 @@ final class TelemetrySession
             return;
         }
 
+        $this->cacheBatchOpen = false;
+
         $now = microtime(true);
         $start = $this->popCacheStart($op, $key, $storeName);
         $durationMs = $start !== null ? max(0.0, ($now - $start) * 1000.0) : 0.0;
@@ -133,6 +137,36 @@ final class TelemetrySession
             durationMs: $durationMs,
             label: $storeName !== null && $storeName !== '' ? $storeName.' · '.$key : $key,
             result: $result,
+        ));
+    }
+
+    /**
+     * many() and putMany() announce the whole batch once and then report each key without a start.
+     */
+    public function startCacheBatch(): void
+    {
+        if (! $this->ignored) {
+            $this->cacheBatchOpen = true;
+        }
+    }
+
+    /**
+     * A command sent while a cache operation is open belongs to that operation's CACHE span.
+     */
+    public function recordRedisCommand(string $label, float $durationMs): void
+    {
+        if ($this->ignored || $this->cacheBatchOpen || $this->pendingCache !== []) {
+            return;
+        }
+
+        $duration = max(0.0, $durationMs);
+        $this->cacheMs += $duration;
+
+        $this->appendSpan(new SpanItem(
+            type: 'REDIS',
+            offsetMs: max(0.0, ((microtime(true) - $this->startedAt) * 1000.0) - $duration),
+            durationMs: $duration,
+            label: $label,
         ));
     }
 

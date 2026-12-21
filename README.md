@@ -49,6 +49,7 @@ SEISMO_REDIS_CONNECTION=
 SEISMO_TELEMETRY_BUFFER=redis
 SEISMO_REQUESTS_ENABLED=true
 SEISMO_COMMANDS_ENABLED=true
+SEISMO_REDIS_COMMANDS=true
 ```
 
 ### Extended Diagnostics (Opt-In)
@@ -197,6 +198,18 @@ public function handle(Request $request, Closure $next): mixed
 - Steps follow the same rules as other spans: none in queued jobs, none when request or command telemetry is off, at most 1000 spans per request and 5000 per command run.
 
 > **Note:** `STEP` spans (package v2.4.0+) require a Seismo server that accepts them. Older servers reject the whole batch with HTTP 400, so deploy the server first.
+
+## Redis commands outside the cache events
+
+Laravel sends no cache event for `Cache::lock()`, `Cache::add()` with a TTL, `increment()`/`decrement()`, the Redis rate limiter or commands on a `Redis::connection()`. Each such command becomes a `REDIS` span labelled `<connection> · <command> <key>`; values are never sent.
+
+- A command sent by a cache read, write or delete stays inside that operation's `CACHE` span.
+- The time is added to `totals.cache_ms`; the hit, miss and write counters do not change.
+- Connections in `telemetry.redis_commands.ignore_connections` (default `horizon`) are skipped.
+- Turn it off with `SEISMO_REDIS_COMMANDS=false`.
+- Not covered: commands inside `pipeline()` and `transaction()`, and a raw phpredis client taken with `->client()`.
+
+> **Note:** `REDIS` spans (package v3.4.0+) require a Seismo server that accepts them. Older servers reject the whole batch with HTTP 400, so deploy the server first.
 
 ## Outgoing HTTP calls
 

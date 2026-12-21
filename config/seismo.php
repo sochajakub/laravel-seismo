@@ -103,6 +103,12 @@ return [
         'table' => 'seismo_telemetry',
         // Send the constructor arguments of queued jobs with JOB spans (scrubbed with `scrub_fields`, max 2 KB per job).
         'job_data' => false,
+        // REDIS spans for commands sent outside the cache events: locks, add(), increment(), rate limiter.
+        // Enable only against a Seismo server that accepts the REDIS span type: an older one rejects the whole request.
+        'redis_commands' => [
+            'enabled' => (bool) env('SEISMO_REDIS_COMMANDS', false),
+            'ignore_connections' => ['horizon'],
+        ],
     ],
 
     'requests' => [
